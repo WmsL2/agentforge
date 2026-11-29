@@ -343,3 +343,89 @@ offline selection still includes its existing synthetic MCP fixtures.
 No Git mutations, service operations or Atomic 6 work occurred.
 Final Source Review and Atomic 5 completion remain pending. Await ChatGPT
 Review Fix 1 Report Review.
+
+## Review Fix 2 — RF-02 PostgreSQL reconciliation test contract
+
+PR #44 CI #207 ran on `2c27ac8a1f4cec0683ce0fa8e579b7aa33e9c2f4`.
+The `v011-atomic2-documents-postgres-e2e` job reported 4 passed, 1 failed
+and 54 existing Pydantic warnings. The workflow reported 14 successful
+jobs, 1 failed job and 1 expected Docker skip.
+[Workflow run 45977699318](https://github.com/WmsL2/agentforge/actions/runs/45977699318)
+[PostgreSQL job 140433480221](https://github.com/WmsL2/agentforge/actions/runs/45977699318/job/140433480221)
+
+The failing test was
+`backend/tests/integration/knowledge/test_knowledge_documents_postgres.py::test_reconciliation_recovers_database_cascade_orphans`.
+At line 258 it expected `assert await service.reconcile_orphans() == 1`.
+The service returned a list containing the relative orphan path. The next
+assertion, `assert not list((tmp_path / "knowledge").rglob("*.txt"))`,
+also reflected the former deletion contract. The service now queries the
+complete metadata inventory and returns sorted relative candidate paths.
+Preview leaves private storage untouched. The tracked reconciliation test
+call sites contained no other obsolete expectations.
+
+The renamed test uploads a valid text document to each of two knowledge
+bases through the application service and adds a synthetic in-flight file
+under `tmp_path`. Before deletion, only the in-flight file is a candidate.
+A SQL DELETE of the first knowledge base exercises the PostgreSQL
+`ON DELETE CASCADE` foreign key. A subsequent SELECT of the two document IDs
+must return only the document in the surviving knowledge base. Two more
+previews must return the cascade orphan and the in-flight file in
+lexicographic order, excluding the surviving document. The complete relative
+file inventory and its original bytes are checked before preview and after
+each preview. The other four tests and their assertions match the baseline.
+
+The existing `postgres_session` fixture binds the session to an outer
+connection transaction with `join_transaction_mode="create_savepoint"` and
+`expire_on_commit=False`. The upload service's own commits release
+savepoints within the outer transaction. The test executes the DELETE and
+flushes before querying in the same session. Fixture teardown closes the
+session and rolls back the outer transaction.
+
+Changed tracked paths:
+
+- `backend/tests/integration/knowledge/test_knowledge_documents_postgres.py`
+- `docs/v0.13/atomic5-reliability-recovery.md`
+
+### Local verification
+
+The existing offline launcher sets `AGENTFORGE_ENV_FILE=none` and injects
+synthetic settings before application imports or test collection. Python
+`ast.parse` accepted the changed integration module. An AST comparison with
+HEAD confirmed that the other four tests, including their decorators and
+assertions, were preserved. The commands below run from the repository root.
+
+```text
+python .cache/atomic4-offline/run.py pytest tests/integration/knowledge/test_knowledge_documents_postgres.py --collect-only -q
+python .cache/atomic4-offline/run.py pytest tests/knowledge/test_document_service.py tests/knowledge/test_document_storage.py -q --tb=short
+python .cache/atomic4-offline/run.py pytest tests/workflow/application/background tests/workflow/application/run/test_async_service.py tests/workflow/application/approval/test_service.py tests/workflow/execution/engine/test_recovery.py tests/workflow/persistence/run/repository/test_claim.py tests/knowledge/test_indexing_service.py tests/knowledge/test_index_recovery.py tests/knowledge/test_embedding_provider.py tests/knowledge/test_retrieval_service.py tests/knowledge/test_document_service.py tests/knowledge/test_document_storage.py tests/composition tests/worker tests/api/test_health.py tests/api/test_metrics.py tests/api/test_exceptions.py tests/core/test_operational_observability.py tests/core/test_deployment_contract.py -q --tb=short
+python .cache/atomic4-offline/run.py pytest tests/api tests/core tests/worker tests/workflow tests/knowledge tests/agent_runtime tests/composition tests/integrations tests/tool tests/schemas tests/workspace tests/test_core.py tests/test_version.py -q --tb=short
+python .cache/atomic4-offline/run.py ruff.exe check app tests cli
+python .cache/atomic4-offline/run.py ruff.exe format --check app tests cli
+python .cache/atomic4-offline/run.py ty.exe check
+git diff --check
+```
+
+| Check | Actual result |
+| --- | --- |
+| Python syntax and AST comparison | Exit 0, four other tests preserved |
+| PostgreSQL integration collection only | 5 collected, 54 Pydantic warnings, exit 0 |
+| Offline document service and storage | 24 passed, 54 Pydantic warnings, exit 0 |
+| Atomic 5 focused offline selection | 440 passed, 54 Pydantic warnings, exit 0 |
+| Atomic 5 broad offline selection | 1,375 passed, 150 Pydantic warnings, exit 0 |
+| Ruff check | Exit 0 |
+| Ruff format check | Exit 0, 512 files conform |
+| ty check | Exit 0, two existing Workflow warnings |
+| Git diff check | Exit 0 |
+
+The three offline test runs reported zero failures and skips. Initial
+sandboxed attempts stalled while Windows asyncio needed loopback socket
+setup. Those attempts were interrupted, and the recorded runs used the
+same launcher with loopback available.
+
+Execution of the corrected test against real PostgreSQL was NOT RUN locally
+and remains pending the next PR CI. Real service operations, Docker, WSL,
+backup, restore and destructive reconciliation were NOT RUN. The branch,
+HEAD, local main and peeled v0.12.0 tag match the initial baseline. The two
+tracked changes remain local and unstaged, and the earlier report sections
+are preserved. PR #44 and its CI were untouched. Await ChatGPT Review Fix 2
+Report Review.

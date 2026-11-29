@@ -8,12 +8,12 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import UploadFile
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import Headers
 
 from app.api.deps import get_current_user, get_knowledge_document_service
-from app.db.models.knowledge import KnowledgeDocument
+from app.db.models.knowledge import KnowledgeBase, KnowledgeDocument
 from app.db.models.user import User
 from app.db.models.workspace import Workspace
 from app.main import app
@@ -237,10 +237,10 @@ async def test_postgres_rejects_cross_workspace_pair_and_cascades(postgres_sessi
 
 
 @pytest.mark.anyio
-async def test_reconciliation_recovers_database_cascade_orphans(
+async def test_reconciliation_previews_database_cascade_orphans_without_mutation(
     postgres_session, tmp_path: Path
 ) -> None:
-    user_id, workspace, base, _ = await _seed(postgres_session)
+    user_id, workspace, base, other = await _seed(postgres_session)
     storage = KnowledgeDocumentStorage(tmp_path)
     service = KnowledgeDocumentService(
         postgres_session,
@@ -248,15 +248,65 @@ async def test_reconciliation_recovers_database_cascade_orphans(
         storage,
         KnowledgeDocumentParser(),
     )
-    orphan = storage.build_storage_path(
-        workspace_id=workspace.id,
-        knowledge_base_id=base.id,
-        document_id=uuid4(),
-        filename="orphan.txt",
+    cascade_bytes = b"document whose metadata will be removed"
+    referenced_bytes = b"document in the other knowledge base"
+    cascade_document = await service.upload_document(
+        workspace.id,
+        base.id,
+        user_id,
+        UploadFile(
+            file=BytesIO(cascade_bytes),
+            filename="cascade.txt",
+            headers=Headers({"content-type": "text/plain"}),
+        ),
     )
-    await storage.save(orphan, b"orphan")
-    assert await service.reconcile_orphans() == 1
-    assert not list((tmp_path / "knowledge").rglob("*.txt"))
+    referenced_document = await service.upload_document(
+        workspace.id,
+        other.id,
+        user_id,
+        UploadFile(
+            file=BytesIO(referenced_bytes),
+            filename="referenced.txt",
+            headers=Headers({"content-type": "text/plain"}),
+        ),
+    )
+    cascade_key = cascade_document.storage_path
+    inflight_key = "z-inflight.txt"
+    inflight_bytes = b"file without metadata"
+    await storage.save(inflight_key, inflight_bytes)
+
+    root = tmp_path / "knowledge"
+
+    def stored_files() -> dict[str, bytes]:
+        return {
+            path.relative_to(root).as_posix(): path.read_bytes()
+            for path in root.rglob("*")
+            if path.is_file()
+        }
+
+    original_files = {
+        cascade_key: cascade_bytes,
+        referenced_document.storage_path: referenced_bytes,
+        inflight_key: inflight_bytes,
+    }
+    assert stored_files() == original_files
+    assert await service.reconcile_orphans() == [inflight_key]
+    assert stored_files() == original_files
+
+    await postgres_session.execute(delete(KnowledgeBase).where(KnowledgeBase.id == base.id))
+    await postgres_session.flush()
+    document_ids = await postgres_session.scalars(
+        select(KnowledgeDocument.id).where(
+            KnowledgeDocument.id.in_([cascade_document.id, referenced_document.id])
+        )
+    )
+    assert document_ids.all() == [referenced_document.id]
+
+    # The UUID-prefixed cascade key sorts before the root-level in-flight file.
+    expected_candidates = [cascade_key, inflight_key]
+    for _ in range(2):
+        assert await service.reconcile_orphans() == expected_candidates
+        assert stored_files() == original_files
 
 
 @pytest.mark.anyio
