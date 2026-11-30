@@ -1,8 +1,9 @@
 """File upload service."""
 
-import io
+import asyncio
 import logging
 from typing import Any
+from unicodedata import category
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,7 +37,7 @@ class FileUploadService:
             Tuple of (is_valid, error_message).
         """
         if content_type not in ALLOWED_MIME_TYPES:
-            return False, f"File type '{content_type}' is not supported."
+            return False, "File type is not supported."
         if size > MAX_UPLOAD_SIZE:
             return False, f"File too large. Maximum size is {MAX_UPLOAD_SIZE // (1024 * 1024)}MB."
         return True, None
@@ -56,12 +57,29 @@ class FileUploadService:
 
         Returns extracted text content or None if parsing fails.
         """
+        from app.core.exceptions import BadRequestError
+        from app.services.knowledge.document_parser import MAX_TEXT_CHARS, KnowledgeDocumentParser
+        from app.services.knowledge.document_service import parse_document_bounded
+
         if file_type == "text":
-            return self._parse_text_content(data, mime_type)
-        elif file_type == "pdf":
-            return self._parse_pdf_content(data)
-        elif file_type == "docx":
-            return self._parse_docx_content(data)
+            text = self._parse_text_content(data, mime_type)
+            return text if text is not None and len(text) <= MAX_TEXT_CHARS else None
+        if file_type in {"pdf", "docx"}:
+            parser = KnowledgeDocumentParser()
+            extension = ".pdf" if file_type == "pdf" else ".docx"
+            declared = (
+                "application/pdf"
+                if file_type == "pdf"
+                else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            )
+            # Reuse A5's bounded slots and timeout accounting, including cancellation.
+            try:
+                parsed = await parse_document_bounded(
+                    parser, data=data, filename="attachment" + extension, mime_type=declared
+                )
+                return parsed.content
+            except BadRequestError:
+                return None
         return None
 
     @staticmethod
@@ -70,48 +88,6 @@ class FileUploadService:
         try:
             return data.decode("utf-8")
         except (UnicodeDecodeError, ValueError):
-            return None
-
-    @staticmethod
-    def _parse_pdf_content(data: bytes) -> str | None:
-        """Extract text from PDF using PyMuPDF."""
-        try:
-            import pymupdf
-
-            doc: Any = pymupdf.open(stream=data, filetype="pdf")  # type: ignore[no-untyped-call,unused-ignore]
-            texts = []
-            for page in doc:
-                blocks = page.get_text("blocks")
-                for b in blocks:
-                    if b[6] == 0:
-                        text = b[4].strip()
-                        if text:
-                            texts.append(text)
-                try:
-                    tables = page.find_tables()
-                    if tables and tables.tables:
-                        for table in tables.tables:
-                            df = table.to_pandas()
-                            if not df.empty:
-                                texts.append(df.to_markdown(index=False))
-                except Exception:
-                    pass
-            doc.close()
-            return "\n\n".join(texts) if texts else None
-        except Exception as e:
-            logger.warning("PDF parsing failed: %s", e)
-            return None
-
-    @staticmethod
-    def _parse_docx_content(data: bytes) -> str | None:
-        """Extract text from DOCX."""
-        try:
-            from docx import Document as DOCXDocument
-
-            doc: Any = DOCXDocument(io.BytesIO(data))
-            return "\n".join(p.text for p in doc.paragraphs if p.text.strip())
-        except Exception as e:
-            logger.warning("DOCX parsing failed: %s", e)
             return None
 
     async def upload(
@@ -131,21 +107,45 @@ class FileUploadService:
         if not is_valid:
             raise BadRequestError(message=error or "Invalid file")
 
+        if (
+            not filename.strip()
+            or len(filename) > 255
+            or filename.endswith((" ", "."))
+            or any(char in '<>:"/\\|?*' or category(char) in {"Cc", "Cs"} for char in filename)
+        ):
+            raise BadRequestError(message="Invalid filename", code="INVALID_FILE_NAME")
+
         file_type = self.classify_file(content_type or "", filename)
         parsed_content = await self.parse_content(file_data, file_type, content_type or "")
+
+        if parsed_content is not None and "\x00" in parsed_content:
+            parsed_content = None
 
         storage = get_file_storage()
         storage_path = await storage.save(str(user_id), filename, file_data)
 
-        return await self.create_chat_file(
-            user_id=user_id,
-            filename=filename,
-            mime_type=content_type or "application/octet-stream",
-            size=len(file_data),
-            storage_path=storage_path,
-            file_type=file_type,
-            parsed_content=parsed_content,
-        )
+        try:
+            return await self.create_chat_file(
+                user_id=user_id,
+                filename=filename,
+                mime_type=content_type or "application/octet-stream",
+                size=len(file_data),
+                storage_path=storage_path,
+                file_type=file_type,
+                parsed_content=parsed_content,
+            )
+        except (Exception, asyncio.CancelledError):
+            # Metadata creation only flushes. The caller owns any subsequent commit.
+            try:
+                await self.db.rollback()
+            except (Exception, asyncio.CancelledError):
+                logger.error("CHAT_UPLOAD_ROLLBACK_FAILED_FILE_RETAINED")
+            else:
+                try:
+                    await storage.delete(storage_path)
+                except (Exception, asyncio.CancelledError):
+                    logger.error("CHAT_UPLOAD_COMPENSATION_FAILED")
+            raise
 
     def get_file_path(self, storage_path: str) -> str | None:
         """Resolve a storage path to an absolute filesystem path."""

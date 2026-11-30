@@ -7,7 +7,6 @@ from fastapi import APIRouter, Depends, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 
 from app.api.deps import CurrentUser, SessionSvc, UserSvc
-from app.core.exceptions import AuthenticationError
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -76,21 +75,8 @@ async def refresh_token(
 ) -> Any:
     """Exchange a refresh token for a new access token."""
 
-    session = await session_service.validate_refresh_token(body.refresh_token)
-    if not session:
-        raise AuthenticationError(message="Invalid or expired refresh token")
-
-    user = await user_service.get_by_id(session.user_id)
-    if not user.is_active:
-        raise AuthenticationError(message="User account is disabled")
-
-    access_token = create_access_token(subject=str(user.id))
-    new_refresh_token = create_refresh_token(subject=str(user.id))
-
-    await session_service.logout_by_refresh_token(body.refresh_token)
-    await session_service.create_session(
-        user_id=user.id,
-        refresh_token=new_refresh_token,
+    access_token, new_refresh_token = await session_service.rotate_refresh_token(
+        body.refresh_token,
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("User-Agent"),
     )

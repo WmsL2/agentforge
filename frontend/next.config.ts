@@ -60,6 +60,7 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  env: { NEXT_PUBLIC_MAX_UPLOAD_SIZE_MB: "10" },
   pageExtensions: ["ts", "tsx", "mdx"],
 
   // Security headers
@@ -76,7 +77,7 @@ const nextConfig: NextConfig = {
         source: "/api/files/:path*",
         headers: [
           { key: "X-Frame-Options", value: "SAMEORIGIN" },
-          { key: "Content-Security-Policy", value: "frame-ancestors 'self'" },
+          { key: "Content-Security-Policy", value: "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'" },
         ],
       },
     ];

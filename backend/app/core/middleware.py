@@ -12,6 +12,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.core.config import settings
 from app.core.logging import request_id_context
 from app.core.metrics import OperationalMetrics
 
@@ -172,3 +173,87 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         )
 
         return response
+
+
+class UploadBodyLimitMiddleware:
+    """Bound upload bodies before multipart parsing or route dependencies."""
+
+    MAX_BODY_BYTES = 10 * 1024 * 1024 + 256 * 1024
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path = scope.get("path", "").rstrip("/")
+        prefix = settings.API_V1_STR
+        upload_route = path == f"{prefix}/files/upload" or re.fullmatch(
+            re.escape(prefix) + r"/workspaces/[^/]+/knowledge-bases/[^/]+/documents", path
+        )
+        if scope["type"] != "http" or scope.get("method") != "POST" or not upload_route:
+            await self.app(scope, receive, send)
+            return
+        from starlette.responses import JSONResponse
+
+        async def reject() -> None:
+            await JSONResponse({"detail": "Upload request too large"}, status_code=413)(
+                scope, receive, send
+            )
+
+        lengths = [v for k, v in scope.get("headers", []) if k.lower() == b"content-length"]
+        if lengths:
+            try:
+                if len(lengths) != 1 or not 0 <= int(lengths[0]) <= self.MAX_BODY_BYTES:
+                    await reject()
+                    return
+            except ValueError:
+                await reject()
+                return
+        # Buffer only a bounded body so rejected streams cannot trigger side effects.
+        body = bytearray()
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            chunk = message.get("body", b"")
+            if len(body) + len(chunk) > self.MAX_BODY_BYTES:
+                await reject()
+                return
+            body.extend(chunk)
+            if not message.get("more_body", False):
+                break
+
+        payload = {"type": "http.request", "body": bytes(body), "more_body": False}
+        del body
+        replayed = False
+
+        async def bounded_receive() -> Message:
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return payload
+            return await receive()
+
+        from starlette.exceptions import HTTPException
+
+        # Check counts after enforcing the byte limit and before route dependencies.
+        content_type = dict(scope.get("headers", [])).get(b"content-type", b"")
+        if content_type.lower().startswith(b"multipart/form-data"):
+
+            async def validation_receive() -> Message:
+                return payload
+
+            try:
+                async with Request(scope, validation_receive).form(
+                    max_files=1, max_fields=0
+                ) as form:
+                    if len(form.getlist("file")) != 1 or any(key != "file" for key in form):
+                        await JSONResponse({"detail": "Expected one file"}, status_code=422)(
+                            scope, receive, send
+                        )
+                        return
+            except HTTPException:
+                await JSONResponse({"detail": "Invalid multipart upload"}, status_code=400)(
+                    scope, receive, send
+                )
+                return
+        await self.app(scope, bounded_receive, send)

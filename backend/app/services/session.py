@@ -7,10 +7,12 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import AuthenticationError, NotFoundError
+from app.core.security import create_access_token, create_refresh_token, verify_token
 from app.db.models.session import Session
 from app.repositories import session_repo
 from app.schemas.session import SessionListResponse, SessionRead
+from app.services.user import UserService
 
 
 def _hash_token(token: str) -> str:
@@ -68,6 +70,39 @@ class SessionService:
             ip_address=ip_address,
             user_agent=user_agent,
         )
+
+    async def rotate_refresh_token(
+        self, token: str, *, ip_address: str | None = None, user_agent: str | None = None
+    ) -> tuple[str, str]:
+        """Consume one refresh capability within the request-owned transaction."""
+        payload = verify_token(token)
+        if payload is None or payload["type"] != "refresh":
+            raise AuthenticationError(message="Invalid or expired refresh token")
+        try:
+            user_id = UUID(payload["sub"])
+        except ValueError:
+            raise AuthenticationError(message="Invalid or expired refresh token") from None
+        sessions = await session_repo.lock_refresh_sessions(self.db, _hash_token(token))
+        if len(sessions) != 1:
+            raise AuthenticationError(message="Invalid or expired refresh token")
+        session = sessions[0]
+        if (
+            not session.is_active
+            or session.expires_at <= datetime.now(UTC)
+            or session.user_id != user_id
+        ):
+            raise AuthenticationError(message="Invalid or expired refresh token")
+        try:
+            user = await UserService(self.db).get_by_id(user_id)
+        except NotFoundError:
+            raise AuthenticationError(message="Invalid or expired refresh token") from None
+        if not user.is_active:
+            raise AuthenticationError(message="User account is disabled")
+        access = create_access_token(user_id)
+        refresh = create_refresh_token(user_id)
+        session.is_active = False
+        await self.create_session(user_id, refresh, ip_address=ip_address, user_agent=user_agent)
+        return access, refresh
 
     async def get_user_sessions(self, user_id: UUID) -> list[Session]:
         return await session_repo.get_user_sessions(self.db, user_id, active_only=True)

@@ -1202,3 +1202,104 @@ jobs:
           format: table
           exit-code: 0
           severity: CRITICAL,HIGH
+
+  v013-atomic6-auth-session-postgres-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg16-bookworm
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: agentforge_v013_atomic6_auth_verify
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d agentforge_v013_atomic6_auth_verify"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: agentforge_v013_atomic6_auth_verify
+      AGENTFORGE_RUN_POSTGRES_E2E: "1"
+      AGENTFORGE_ENV_FILE: "none"
+      SECRET_KEY: "synthetic-ci-auth-key-with-at-least-32-characters"
+      API_KEY: "synthetic-ci-machine-key"
+      ENVIRONMENT: "local"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          version: "latest"
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install frozen dependencies
+        run: uv sync --directory backend --dev --frozen
+
+      - name: Verify migration head
+        run: |
+          uv run --directory backend alembic upgrade head
+          test "$(uv run --directory backend alembic current)" = "0046_add_workflow_run_actor_identity (head)"
+          test "$(uv run --directory backend alembic heads | wc -l)" -eq 1
+
+      - name: Run Atomic 6 authentication PostgreSQL tests
+        run: |
+          uv run --directory backend pytest \
+            tests/integration/auth/test_refresh_rotation_postgres.py \
+            -v -rs --junitxml=atomic6-auth-session-e2e.xml
+
+          uv run --directory backend python - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("atomic6-auth-session-e2e.xml").getroot()
+          suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
+          counts = {
+              key: sum(int(suite.attrib.get(key, 0)) for suite in suites)
+              for key in ("tests", "failures", "errors", "skipped")
+          }
+          print(f"Atomic 6 refresh JUnit counts: {counts}")
+          required = {"test_concurrent_refresh_single_successor", "test_replacement_failure_rolls_back"}
+          cases = list(root.iter("testcase"))
+          passed = {case.attrib.get("name") for case in cases if not any(
+              case.find(tag) is not None for tag in ("failure", "error", "skipped")
+          )}
+          if counts != {"tests": 6, "failures": 0, "errors": 0, "skipped": 0} or not required <= passed:
+              raise SystemExit("Atomic 6 authentication PostgreSQL execution gate failed")
+          PY
+
+      - name: Run Atomic 6 attachment PostgreSQL tests
+        run: |
+          uv run --directory backend pytest \
+            tests/integration/auth/test_chat_attachment_ownership_postgres.py \
+            -v -rs --junitxml=atomic6-attachments-e2e.xml
+
+          uv run --directory backend python - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("atomic6-attachments-e2e.xml").getroot()
+          suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
+          counts = {
+              key: sum(int(suite.attrib.get(key, 0)) for suite in suites)
+              for key in ("tests", "failures", "errors", "skipped")
+          }
+          print(f"Atomic 6 attachment JUnit counts: {counts}")
+          required = {"test_attachment_single_message_policy", "test_competing_associations", "test_regeneration_preserves_attachment_and_transcript"}
+          cases = list(root.iter("testcase"))
+          passed = {case.attrib.get("name") for case in cases if not any(
+              case.find(tag) is not None for tag in ("failure", "error", "skipped")
+          )}
+          if counts != {"tests": 3, "failures": 0, "errors": 0, "skipped": 0} or not required <= passed:
+              raise SystemExit("Atomic 6 attachment PostgreSQL execution gate failed")
+          PY

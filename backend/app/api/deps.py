@@ -5,6 +5,7 @@ Dependency injection factories for services, repositories, and authentication.
 # ruff: noqa: I001 - Imports structured for Jinja2 template conditionals
 
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from fastapi import Depends
 from fastapi import WebSocket, Cookie, WebSocketException
@@ -440,8 +441,11 @@ async def get_current_user(
     if user_id is None:
         raise AuthenticationError(message="Invalid token payload")
 
-    user = await user_service.get_by_id(UUID(user_id))
-    if not user.is_active:
+    try:
+        user = await user_service.get_by_id(UUID(user_id))
+    except (ValueError, TypeError, NotFoundError):
+        raise AuthenticationError(message="Invalid or expired token") from None
+    if user is None or not user.is_active:
         raise AuthenticationError(message="User account is disabled")
 
     return user
@@ -526,14 +530,16 @@ def _extract_ws_auth(websocket: WebSocket) -> tuple[str | None, str | None]:
     ``access_token.<JWT>`` alongside an optional application subprotocol
     (e.g. ``chat``). Returns (token, app_subprotocol) — either may be None.
     """
-    raw = websocket.headers.get("sec-websocket-protocol") or ""
+    raw = ",".join(websocket.headers.getlist("sec-websocket-protocol"))
     token: str | None = None
     app_subprotocol: str | None = None
 
     for proto in (p.strip() for p in raw.split(",") if p.strip()):
         if proto.startswith(_WS_TOKEN_PROTOCOL_PREFIX):
+            if token is not None:
+                raise WebSocketException(code=4001, reason="Ambiguous authentication token")
             token = proto[len(_WS_TOKEN_PROTOCOL_PREFIX) :]
-        elif app_subprotocol is None:
+        elif proto == "chat":
             app_subprotocol = proto
 
     return token, app_subprotocol
@@ -569,6 +575,29 @@ async def get_current_user_ws(
     subprotocol_token, app_subprotocol = _extract_ws_auth(websocket)
     websocket.state.accept_subprotocol = app_subprotocol
 
+    origins = websocket.headers.getlist("origin")
+    if origins:
+        origin = origins[0]
+        try:
+            parsed = urlsplit(origin)
+            valid_origin = (
+                len(origins) == 1
+                and parsed.scheme in {"http", "https"}
+                and bool(parsed.hostname)
+                and parsed.username is None
+                and (parsed.port is None or 1 <= parsed.port <= 65535)
+                and origin == f"{parsed.scheme}://{parsed.netloc}"
+                and not any(char.isspace() or char in ",\\" for char in origin)
+                and origin in settings.CORS_ORIGINS
+            )
+        except ValueError:
+            valid_origin = False
+        if not valid_origin:
+            raise WebSocketException(code=4003, reason="Origin rejected")
+    elif not subprotocol_token:
+        raise WebSocketException(code=4003, reason="Origin required")
+    if subprotocol_token == "":
+        raise WebSocketException(code=4001, reason="Missing authentication token")
     auth_token = subprotocol_token or access_token
 
     if not auth_token:
@@ -589,10 +618,10 @@ async def get_current_user_ws(
         user_service = UserService(db)
         try:
             user = await user_service.get_by_id(UUID(user_id))
-        except NotFoundError:
+        except (ValueError, TypeError, NotFoundError):
             raise WebSocketException(code=4001, reason="User not found") from None
 
-        if not user.is_active:
+        if user is None or not user.is_active:
             raise WebSocketException(code=4001, reason="User account is disabled")
 
         await db.refresh(user)

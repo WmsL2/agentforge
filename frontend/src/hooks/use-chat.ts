@@ -21,8 +21,13 @@ import { useConversationStore } from "@/stores";
 export interface QueuedMessage {
   id: string;
   content: string;
+  conversationId: string | null;
   fileIds?: string[];
   files?: ChatMessageFile[];
+}
+
+export function isPersistedMessageId(value: string): boolean {
+  return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 }
 
 interface UseChatOptions {
@@ -46,6 +51,7 @@ export function useChat(options: UseChatOptions = {}) {
   } = useChatStore();
 
   const [isProcessing, setIsProcessing] = useState(false);
+  const activeTurnRef = useRef<{ id: string; conversationId: string | null; detached: boolean } | null>(null);
   // Held in a ref instead of state because the WS handler reads it
   // synchronously: events arriving in the same tick (e.g. model_request_start
   // + text_delta in one server flush) need to see the just-created message id
@@ -68,9 +74,43 @@ export function useChat(options: UseChatOptions = {}) {
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
   const [pendingQuestions, setPendingQuestions] = useState<AskUserQuestion[] | null>(null);
 
+  useEffect(() => {
+    const turn = activeTurnRef.current;
+    if (turn && turn.conversationId !== (currentConversationIdFromStore ?? null)) {
+      turn.detached = true;
+    }
+  }, [currentConversationIdFromStore]);
+
+  const finishTurn = useCallback(() => {
+    if (currentMessageIdRef.current) {
+      updateMessage(currentMessageIdRef.current, (msg) => ({ ...msg, isStreaming: false }));
+    }
+    activeTurnRef.current = null;
+    setCurrentMessageId(null);
+    currentGroupIdRef.current = null;
+    setPendingApproval(null);
+    setPendingQuestions(null);
+    setIsProcessing(false);
+  }, [setCurrentMessageId, updateMessage]);
+
   const handleWebSocketMessage = useCallback(
     (event: MessageEvent) => {
       const wsEvent: WSEvent = JSON.parse(event.data);
+      const turn = activeTurnRef.current;
+      if (!turn) return;
+      const eventTurn = (wsEvent.data as { turn_id?: string } | undefined)?.turn_id;
+      if (eventTurn && eventTurn !== turn.id) return;
+
+      if (wsEvent.type === "complete") {
+        if (eventTurn === turn.id) {
+          finishTurn();
+          window.dispatchEvent(new Event("billing:refresh"));
+        }
+        return;
+      }
+      if (turn.detached || turn.conversationId !== useConversationStore.getState().currentConversationId) {
+        return;
+      }
 
       const createNewMessage = (content: string): string => {
         if (currentMessageIdRef.current) {
@@ -81,9 +121,7 @@ export function useChat(options: UseChatOptions = {}) {
         }
 
         const newMsgId = nanoid();
-        // Use current conversationId from store to avoid closure issues
-        const effectiveConversationId =
-          currentConversationIdFromStore || conversationId || undefined;
+        const effectiveConversationId = turn.conversationId ?? undefined;
         addMessage({
           id: newMsgId,
           role: "assistant",
@@ -103,44 +141,57 @@ export function useChat(options: UseChatOptions = {}) {
       switch (wsEvent.type) {
         case "conversation_created": {
           // Handle new conversation created by backend
-          const { conversation_id } = wsEvent.data as { conversation_id: string };
+          const { conversation_id, client_message_id } = wsEvent.data as {
+            conversation_id: string; client_message_id?: string;
+          };
+          if (client_message_id && (useConversationStore.getState().currentConversationId ||
+            !useChatStore.getState().messages.some((msg) => msg.id === client_message_id &&
+              msg.role === "user" && msg.isTemporaryId && !msg.conversationId))) break;
+          if (client_message_id !== turn.id) break;
+          turn.conversationId = conversation_id;
+          messageQueueRef.current = messageQueueRef.current.map((entry) =>
+            entry.conversationId === null ? { ...entry, conversationId: conversation_id } : entry,
+          );
+          setQueuedMessages([...messageQueueRef.current]);
           setCurrentConversationId(conversation_id);
           // Reflect the new ID in the URL so the page is refreshable + shareable.
           setUrlParam("id", conversation_id);
           // Update all messages that don't have a conversationId yet
           const { updateMessagesWhere } = useChatStore.getState();
           updateMessagesWhere(
-            (msg) => !msg.conversationId,
+            (msg) => !msg.conversationId && (!client_message_id || msg.id === client_message_id),
             (msg) => ({ ...msg, conversationId: conversation_id }),
           );
           onConversationCreated?.(conversation_id);
           break;
         }
 
+        case "user_message_saved": {
+          const { client_message_id, message_id, conversation_id } = wsEvent.data as {
+            client_message_id?: string;
+            message_id: string;
+            conversation_id: string;
+          };
+          if (client_message_id !== turn.id || !isPersistedMessageId(message_id)) break;
+          if (turn.conversationId !== conversation_id) break;
+          useChatStore.getState().updateMessagesWhere(
+            (msg) => msg.role === "user" && !!msg.isTemporaryId &&
+              msg.id === client_message_id && msg.conversationId === conversation_id,
+            (msg) => ({ ...msg, id: message_id, isTemporaryId: false }),
+          );
+          break;
+        }
+
         case "message_saved": {
-          // Assistant message was saved to database, update local ID to real database ID
-          const { message_id } = wsEvent.data as { message_id: string };
-          if (currentMessageIdRef.current) {
-            // Update the current streaming message's ID to the real database ID
-            updateMessage(currentMessageIdRef.current, (msg) => ({
-              ...msg,
-              id: message_id,
-              isTemporaryId: false,
-            }));
-          } else {
-            // Fallback: find the last assistant message with a temp ID
-            // This handles cases where currentMessageId was already cleared
-            const messages = useChatStore.getState().messages;
-            const lastTemp = [...messages]
-              .reverse()
-              .find((msg) => msg.role === "assistant" && !!msg.isTemporaryId);
-            if (lastTemp) {
-              updateMessage(lastTemp.id, (msg) => ({
-                ...msg,
-                id: message_id,
-                isTemporaryId: false,
-              }));
-            }
+          const { message_id, conversation_id } = wsEvent.data as {
+            message_id: string;
+            conversation_id: string;
+          };
+          const localId = currentMessageIdRef.current;
+          if (eventTurn === turn.id && localId && turn.conversationId === conversation_id &&
+              isPersistedMessageId(message_id)) {
+            updateMessage(localId, (msg) => ({ ...msg, id: message_id, isTemporaryId: false }));
+            setCurrentMessageId(message_id);
           }
           break;
         }
@@ -231,27 +282,17 @@ export function useChat(options: UseChatOptions = {}) {
               isStreaming: false,
             }));
           }
-          setIsProcessing(false);
-          // Don't clear currentMessageId yet - we need it for message_saved event
+          // The assistant write is still pending until the terminal event.
           currentGroupIdRef.current = null;
           break;
         }
 
         case "error": {
-          // Handle error
-          if (currentMessageIdRef.current) {
-            const id = currentMessageIdRef.current;
-            const { message } = wsEvent.data as { message: string };
-            const errText = `\n\n❌ Error: ${message || "Unknown error"}`;
-            const cur = useChatStore.getState().messages.find((m) => m.id === id);
-            if (cur?.parts) {
-              appendTextDelta(id, errText);
-            } else {
-              updateMessage(id, (msg) => ({ ...msg, content: msg.content + errText }));
-            }
-            updateMessage(id, (msg) => ({ ...msg, isStreaming: false }));
-          }
-          setIsProcessing(false);
+          const { message } = (wsEvent.data ?? {}) as { message?: string };
+          const text = message || "Agent request failed";
+          const id = currentMessageIdRef.current ?? createNewMessage("");
+          appendTextDelta(id, `\n\n❌ Error: ${text}`);
+          updateMessage(id, (msg) => ({ ...msg, isStreaming: false }));
           break;
         }
 
@@ -302,17 +343,6 @@ export function useChat(options: UseChatOptions = {}) {
           break;
         }
 
-        case "complete": {
-          setIsProcessing(false);
-          // Clear currentMessageId after complete (message_saved should have handled ID mapping)
-          setCurrentMessageId(null);
-          // The turn just debited credits server-side — nudge any mounted
-          // billing view to refetch so the user doesn't see stale numbers.
-          if (typeof window !== "undefined") {
-            window.dispatchEvent(new Event("billing:refresh"));
-          }
-          break;
-        }
       }
     },
     [
@@ -327,8 +357,7 @@ export function useChat(options: UseChatOptions = {}) {
       setCurrentConversationId,
       setCurrentMessageId,
       onConversationCreated,
-      currentConversationIdFromStore,
-      conversationId,
+      finishTurn,
     ],
   );
 
@@ -347,15 +376,19 @@ export function useChat(options: UseChatOptions = {}) {
   // in-flight /me at a time is enough to recover a stale access token.
   const refreshingRef = useRef(false);
 
-  const { isConnected, connect, disconnect, sendMessage } = useWebSocket({
+  const [openedToken, setOpenedToken] = useState<string | null>(null);
+  const { isConnected: socketConnected, connect, disconnect, sendMessage } = useWebSocket({
     url: wsUrl,
     protocols: wsProtocols,
     onMessage: handleWebSocketMessage,
+    onOpen: () => setOpenedToken(accessToken),
     // A dropped socket is often a stale access token. Refresh it so the
     // auto-reconnect (and the token-gated connect effect) uses a fresh one.
     // The hook only calls this on genuine drops (not deliberate disconnects),
     // and the ref keeps concurrent reconnect attempts from stampeding /me.
     onClose: () => {
+      setOpenedToken(null);
+      finishTurn();
       if (refreshingRef.current) return;
       refreshingRef.current = true;
       void (async () => {
@@ -370,6 +403,9 @@ export function useChat(options: UseChatOptions = {}) {
     },
   });
 
+  // A replacement socket can be connecting while the transport still reports its old state.
+  const isConnected = socketConnected && openedToken === accessToken;
+
   // Own the socket lifecycle here: only open once the in-memory access token is
   // available (the WS authenticates via Sec-WebSocket-Protocol). Connecting
   // before the token loads used to open a token-less socket that the server
@@ -378,25 +414,30 @@ export function useChat(options: UseChatOptions = {}) {
   useEffect(() => {
     if (!accessToken) return;
     connect();
-    return () => disconnect();
-  }, [accessToken, connect, disconnect]);
+    return () => { disconnect(); finishTurn(); };
+  }, [accessToken, connect, disconnect, finishTurn]);
 
   const doSend = useCallback(
     (content: string, fileIds?: string[], files?: ChatMessageFile[]) => {
       const userMessageId = nanoid();
+      const target = useConversationStore.getState().currentConversationId;
+      activeTurnRef.current = { id: userMessageId, conversationId: target, detached: false };
       addMessage({
         id: userMessageId,
+        isTemporaryId: true,
         role: "user",
         content,
         timestamp: new Date(),
-        conversationId: conversationId || undefined,
+        conversationId: target ?? undefined,
         fileIds,
         files,
       });
       setIsProcessing(true);
       const payload: Record<string, unknown> = {
         message: content,
-        conversation_id: conversationId || null,
+        client_message_id: userMessageId,
+        conversation_id: target,
+        turn_id: userMessageId,
       };
       if (fileIds?.length) payload.file_ids = fileIds;
       if (modelRef.current) payload.model = modelRef.current;
@@ -404,7 +445,7 @@ export function useChat(options: UseChatOptions = {}) {
       if (thinkingEffortRef.current !== null) payload.thinking_effort = thinkingEffortRef.current;
       sendMessage(payload);
     },
-    [addMessage, sendMessage, conversationId],
+    [addMessage, sendMessage],
   );
 
   const sendChatMessage = useCallback(
@@ -412,16 +453,38 @@ export function useChat(options: UseChatOptions = {}) {
       // Queue when the agent is busy OR the socket is offline. The queue is
       // surfaced above the input as pending entries the user can cancel; the
       // drainer effect below pops the head as soon as the agent is idle.
-      if (isProcessing || !isConnected) {
+      const target = useConversationStore.getState().currentConversationId;
+      const queuedForTarget = messageQueueRef.current.some((entry) => entry.conversationId === target);
+      if (activeTurnRef.current || !isConnected || queuedForTarget) {
         const id = nanoid();
-        messageQueueRef.current.push({ id, content, fileIds, files });
+        messageQueueRef.current.push({
+          id, content, fileIds, files,
+          conversationId: target,
+        });
         setQueuedMessages([...messageQueueRef.current]);
         return;
       }
       doSend(content, fileIds, files);
     },
-    [isProcessing, isConnected, doSend],
+    [isConnected, doSend],
   );
+
+  const regenerate = useCallback((userMessageId: string, targetConversationId: string) => {
+    if (!isConnected || activeTurnRef.current || !isPersistedMessageId(userMessageId) ||
+        !isPersistedMessageId(targetConversationId) || targetConversationId !== conversationId ||
+        useConversationStore.getState().currentConversationId !== targetConversationId) return;
+    const turnId = nanoid();
+    activeTurnRef.current = { id: turnId, conversationId: targetConversationId, detached: false };
+    setIsProcessing(true);
+    sendMessage({
+      type: "regenerate",
+      turn_id: turnId,
+      conversation_id: targetConversationId,
+      user_message_id: userMessageId,
+      ...(modelRef.current && { model: modelRef.current }),
+      ...(thinkingEffortRef.current && { thinking_effort: thinkingEffortRef.current }),
+    });
+  }, [isConnected, conversationId, sendMessage]);
 
   const cancelQueued = useCallback((id: string) => {
     messageQueueRef.current = messageQueueRef.current.filter((q) => q.id !== id);
@@ -484,31 +547,19 @@ export function useChat(options: UseChatOptions = {}) {
   );
 
   const stopGeneration = useCallback(() => {
-    sendMessage({ type: "stop" });
-    if (currentMessageIdRef.current) {
-      updateMessage(currentMessageIdRef.current, (msg) => ({ ...msg, isStreaming: false }));
-    }
-    setCurrentMessageId(null);
-    currentGroupIdRef.current = null;
-    setIsProcessing(false);
-    setPendingApproval(null);
-    setPendingQuestions(null);
-  }, [sendMessage, updateMessage, setCurrentMessageId]);
+    if (activeTurnRef.current && isConnected) sendMessage({ type: "stop" });
+  }, [isConnected, sendMessage]);
 
-  // Drain message queue when processing finishes AND we're back online.
-  // Re-runs on either flip so a reconnect after offline → drains; a busy turn
-  // ending → drains the next one.
   useEffect(() => {
-    if (isConnected && !isProcessing && messageQueueRef.current.length > 0) {
-      const next = messageQueueRef.current.shift();
-      setQueuedMessages([...messageQueueRef.current]);
-      if (next) {
-        // Small debounce so the UI shows the queue clearing visibly before
-        // the next user bubble lands; also avoids racing the WS state flip.
-        setTimeout(() => doSend(next.content, next.fileIds, next.files), 100);
-      }
-    }
-  }, [isProcessing, isConnected, doSend]);
+    if (!isConnected || isProcessing || activeTurnRef.current) return;
+    const target = useConversationStore.getState().currentConversationId;
+    const position = messageQueueRef.current.findIndex((entry) => entry.conversationId === target);
+    if (position === -1) return;
+    const [next] = messageQueueRef.current.splice(position, 1);
+    if (!next) return;
+    setQueuedMessages([...messageQueueRef.current]);
+    doSend(next.content, next.fileIds, next.files);
+  }, [isProcessing, isConnected, doSend, queuedMessages, currentConversationIdFromStore]);
 
   return {
     messages,
@@ -517,6 +568,7 @@ export function useChat(options: UseChatOptions = {}) {
     connect,
     disconnect,
     sendMessage: sendChatMessage,
+    regenerate,
     stopGeneration,
     clearMessages,
     queuedMessages,

@@ -1,6 +1,8 @@
 """File upload and download endpoints for chat attachments."""
 
+from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, File, HTTPException, UploadFile, status
@@ -9,6 +11,7 @@ from fastapi.responses import FileResponse
 from app.api.deps import CurrentUser, FileUploadSvc
 from app.core.exceptions import NotFoundError
 from app.schemas.file import FileInfo, FileUploadResponse
+from app.services.file_storage import MAX_UPLOAD_SIZE
 
 router = APIRouter(prefix="/files", tags=["files"])
 
@@ -20,7 +23,7 @@ async def upload_file(
     file: UploadFile = File(...),
 ) -> Any:
     """Upload a file for use in chat."""
-    data = await file.read()
+    data = await file.read(MAX_UPLOAD_SIZE + 1)
     chat_file = await file_upload_svc.upload(
         user_id=current_user.id,
         file_data=data,
@@ -61,21 +64,38 @@ async def download_file(
     if not file_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found on disk")
 
-    # FastAPI's ``FileResponse(filename=...)`` always uses ``attachment`` —
-    # build the header manually so we can switch to ``inline`` for previews.
-    mode = "attachment" if disposition == "attachment" else "inline"
-    safe_name = chat_file.filename.replace('"', "")
-    # The chat file-preview panel embeds this URL in an iframe (PDFs, HTML,
-    # etc). Default ``X-Frame-Options: DENY`` from SecurityHeadersMiddleware
-    # would break that, so opt this endpoint down to SAMEORIGIN. The CSP
-    # ``frame-ancestors 'self'`` is the modern equivalent — browsers honor
-    # whichever they recognize.
+    # Approve signatures independently of the client's declared MIME and suffix.
+    with Path(file_path).open("rb") as source:
+        signature = source.read(16)
+    media_type = "application/octet-stream"
+    if signature.startswith(b"\x89PNG\r\n\x1a\n"):
+        media_type = "image/png"
+    elif signature.startswith(b"\xff\xd8\xff"):
+        media_type = "image/jpeg"
+    elif signature.startswith((b"GIF87a", b"GIF89a")):
+        media_type = "image/gif"
+    elif signature.startswith(b"RIFF") and signature[8:12] == b"WEBP":
+        media_type = "image/webp"
+    elif signature.startswith(b"%PDF-"):
+        media_type = "application/pdf"
+    elif chat_file.mime_type.startswith("text/") or chat_file.mime_type == "application/json":
+        media_type = "text/plain"
+    mode = (
+        "attachment"
+        if disposition == "attachment" or media_type == "application/octet-stream"
+        else "inline"
+    )
+    safe_name = (
+        "".join(c for c in chat_file.filename if ord(c) >= 32 and ord(c) != 127)[:180] or "file"
+    )
     headers = {
-        "Content-Disposition": f'{mode}; filename="{safe_name}"',
+        "Content-Disposition": f"{mode}; filename*=UTF-8''{quote(safe_name, safe='')}",
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "SAMEORIGIN",
-        "Content-Security-Policy": "frame-ancestors 'self'",
+        "Content-Security-Policy": "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
     }
-    return FileResponse(path=file_path, media_type=chat_file.mime_type, headers=headers)
+    return FileResponse(path=file_path, media_type=media_type, headers=headers)
 
 
 @router.get("/{file_id}/info", response_model=FileInfo)

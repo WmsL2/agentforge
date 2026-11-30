@@ -378,3 +378,60 @@ def test_stop_logs_and_build_targets_are_scoped_and_non_destructive(fake_deploym
         assert calls[-1][-4:] == ["build", "--pull", "app", "frontend"]
     else:
         assert calls[-1][-1:] == ["down"] if "down" in target else calls[-1][-2:] == ["logs", "-f"]
+
+
+def test_atomic6_private_context_static_contract(tmp_path):
+    from pathlib import PurePosixPath
+
+    marker_paths = {
+        "private/.env.production",
+        "tmp/media/marker.txt",
+        "data/private.txt",
+        "nested/.cache/marker.txt",
+        "work/.venv/marker.txt",
+        "certs/private.key",
+        "backups/synthetic.tar.gz",
+        "nested/local.sqlite3",
+    }
+    for marker in marker_paths:
+        path = tmp_path / marker
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("synthetic exclusion marker", encoding="utf-8")
+
+    for context in ("backend", "frontend"):
+        rules = (ROOT / context / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        exclusions = [rule[3:] for rule in rules if rule.startswith("**/")]
+        for marker in marker_paths:
+            parts = PurePosixPath(marker).parts
+            assert any(PurePosixPath(part).match(rule) for part in parts for rule in exclusions), (
+                marker
+            )
+    backend = (ROOT / "backend/Dockerfile").read_text(encoding="utf-8")
+    assert "COPY . /app" not in backend
+    assert "COPY app /app/app" in backend
+    assert "COPY alembic /app/alembic" in backend
+    assert "COPY cli /app/cli" in backend
+
+
+def test_backend_copy_sources_exist():
+    import json
+    import shlex
+
+    context = ROOT / "backend"
+    missing = []
+    for line in (context / "Dockerfile").read_text(encoding="utf-8").splitlines():
+        instruction, _, operands = line.strip().partition(" ")
+        if instruction.upper() != "COPY":
+            continue
+        flags = []
+        while operands.startswith("--"):
+            flag, _, operands = operands.partition(" ")
+            flags.append(flag)
+            operands = operands.lstrip()
+        if any(flag.startswith("--from=") for flag in flags):
+            continue
+        paths = json.loads(operands) if operands.startswith("[") else shlex.split(operands)
+        for source in paths[:-1]:
+            if not (context / source).exists():
+                missing.append(source)
+    assert not missing, f"Missing backend COPY sources: {missing}"

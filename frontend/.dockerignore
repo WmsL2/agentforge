@@ -38,3 +38,25 @@ Thumbs.db
 # Misc
 *.log
 .turbo
+
+
+# Private runtime and operator artifacts, including nested paths
+**/.env*
+**/media
+**/data
+**/chroma_data
+**/models_cache
+**/.cache
+**/*cache*
+**/.venv
+**/venv
+**/*.db
+**/*.sqlite*
+**/*.pem
+**/*.key
+**/.aws
+**/.ssh
+**/backups
+**/*.tar*
+**/*.zip
+**/*.log

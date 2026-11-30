@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { backendFetch, BackendApiError } from "@/lib/server-api";
 
+import { boundedFormData } from "@/lib/upload-request";
+
 type ProxyMethod = "GET" | "POST" | "PATCH" | "DELETE";
 
 interface PlatformApiProxyOptions {
@@ -80,12 +82,13 @@ export async function proxyPlatformApi(
     let body: string | FormData | undefined;
     if (multipart) {
       try {
-        const incoming = await request.formData();
+        const incoming = await boundedFormData(request);
         const file = incoming.get("file");
         if (!file || typeof file === "string") return json({ detail: "Expected file field" }, 422);
         body = new FormData();
         body.append("file", file, file.name);
-      } catch {
+      } catch (error) {
+        if (error instanceof RangeError) return json({ detail: "Upload request too large" }, 413);
         return json({ detail: "Invalid multipart request" }, 400);
       }
     } else {
