@@ -1,19 +1,21 @@
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useChatStore, useConversationStore } from "@/stores";
+import { useAuthStore, useChatStore, useConversationStore } from "@/stores";
 import { useChat } from "./use-chat";
 
 const socket = vi.hoisted(() => ({
   connected: true,
   send: vi.fn(),
   onMessage: (_event: MessageEvent) => {},
+  onClose: () => {},
   connect: vi.fn(),
   disconnect: vi.fn(),
 }));
 
 vi.mock("./use-websocket", () => ({
-  useWebSocket: (options: { onMessage: (event: MessageEvent) => void }) => {
+  useWebSocket: (options: { onMessage: (event: MessageEvent) => void; onClose: () => void }) => {
     socket.onMessage = options.onMessage;
+    socket.onClose = options.onClose;
     return { isConnected: socket.connected, connect: socket.connect, disconnect: socket.disconnect, sendMessage: socket.send };
   },
 }));
@@ -23,7 +25,9 @@ const otherConversation = "00000000-0000-4000-8000-000000000002";
 const persisted = "00000000-0000-4000-8000-000000000003";
 
 function event(type: string, data: object) {
-  act(() => socket.onMessage(new MessageEvent("message", { data: JSON.stringify({ type, data }) })));
+  const lastTurn = [...socket.send.mock.calls].reverse().find(([payload]) => payload.turn_id);
+  const tagged = { turn_id: lastTurn?.[0].turn_id, ...data };
+  act(() => socket.onMessage(new MessageEvent("message", { data: JSON.stringify({ type, data: tagged }) })));
 }
 
 describe("committed chat message identities", () => {
@@ -45,7 +49,7 @@ describe("committed chat message identities", () => {
     expect(useChatStore.getState().messages[0]).toEqual({ ...pending, id: persisted, isTemporaryId: false });
     event("complete", { conversation_id: conversation });
     act(() => result.current.regenerate(persisted, conversation));
-    expect(socket.send).toHaveBeenLastCalledWith({ type: "regenerate", conversation_id: conversation, user_message_id: persisted });
+    expect(socket.send).toHaveBeenLastCalledWith({ type: "regenerate", turn_id: expect.any(String), conversation_id: conversation, user_message_id: persisted });
     expect(useChatStore.getState().messages).toHaveLength(1);
   });
 
@@ -92,4 +96,87 @@ describe("committed chat message identities", () => {
     act(() => result.current.regenerate(persisted, conversation));
     expect(socket.send).toHaveBeenCalledTimes(1);
   });
+});
+
+
+it("keeps admission closed through output and persistence acknowledgements", () => {
+  socket.send.mockClear();
+  socket.connected = true;
+  useChatStore.getState().clearMessages();
+  useConversationStore.getState().setCurrentConversationId(conversation);
+  const { result } = renderHook(() => useChat({ conversationId: conversation }));
+  act(() => result.current.sendMessage("first"));
+  act(() => result.current.sendMessage("queued"));
+  event("model_request_start", {});
+  event("final_result", { output: "answer" });
+  expect(result.current.isProcessing).toBe(true);
+  event("message_saved", { message_id: persisted, conversation_id: conversation });
+  expect(result.current.isProcessing).toBe(true);
+  act(() => result.current.regenerate(persisted, conversation));
+  expect(socket.send).toHaveBeenCalledTimes(1);
+  expect(result.current.queuedMessages).toHaveLength(1);
+  event("complete", { conversation_id: conversation });
+  expect(socket.send).toHaveBeenCalledTimes(2);
+  expect(socket.send.mock.lastCall?.[0]).toMatchObject({ message: "queued" });
+  expect(result.current.queuedMessages).toHaveLength(0);
+});
+
+
+it("waits for stopped completion, then ignores terminal and saved events from the old turn", () => {
+  socket.send.mockClear();
+  socket.connected = true;
+  useChatStore.getState().clearMessages();
+  useConversationStore.getState().setCurrentConversationId(conversation);
+  const { result } = renderHook(() => useChat({ conversationId: conversation }));
+  act(() => result.current.sendMessage("first"));
+  const oldTurn = socket.send.mock.lastCall?.[0].turn_id;
+  act(() => result.current.sendMessage("next"));
+  act(() => result.current.stopGeneration());
+  expect(socket.send).toHaveBeenLastCalledWith({ type: "stop" });
+  expect(result.current.isProcessing).toBe(true);
+  event("complete", { stopped: true, conversation_id: conversation });
+  expect(socket.send.mock.lastCall?.[0].message).toBe("next");
+  event("model_request_start", {});
+  const last = useChatStore.getState().messages.at(-1);
+  event("message_saved", { turn_id: oldTurn, conversation_id: conversation, message_id: persisted });
+  event("complete", { turn_id: oldTurn, conversation_id: conversation });
+  expect(useChatStore.getState().messages.at(-1)).toEqual(last);
+  expect(result.current.isProcessing).toBe(true);
+});
+
+it("presents a rejected turn before any assistant output and releases it on completion", () => {
+  socket.send.mockClear();
+  socket.connected = true;
+  useChatStore.getState().clearMessages();
+  useConversationStore.getState().setCurrentConversationId(conversation);
+  const { result } = renderHook(() => useChat({ conversationId: conversation }));
+  act(() => result.current.sendMessage("rejected"));
+  event("error", { message: "Agent request failed" });
+  expect(useChatStore.getState().messages.at(-1)?.content).toContain("Agent request failed");
+  expect(result.current.isProcessing).toBe(true);
+  event("complete", { conversation_id: conversation });
+  expect(result.current.isProcessing).toBe(false);
+  expect(useChatStore.getState().messages.every((message) => message.isTemporaryId)).toBe(true);
+});
+
+it("keeps streamed events in their originating conversation and handles disconnect", () => {
+  socket.send.mockClear();
+  socket.connected = true;
+  useChatStore.getState().clearMessages();
+  useConversationStore.getState().setCurrentConversationId(conversation);
+  const { result } = renderHook(() => useChat({ conversationId: conversation }));
+  act(() => result.current.sendMessage("first"));
+  act(() => useConversationStore.getState().setCurrentConversationId(otherConversation));
+  event("model_request_start", {});
+  event("error", { message: "old error" });
+  expect(useChatStore.getState().messages).toHaveLength(1);
+  const checkAuth = useAuthStore.getState().checkAuth;
+  useAuthStore.setState({ checkAuth: vi.fn().mockResolvedValue(undefined) });
+  try {
+    act(() => socket.onClose());
+  } finally {
+    useAuthStore.setState({ checkAuth });
+  }
+  expect(result.current.isProcessing).toBe(false);
+  expect(useChatStore.getState().messages[0]?.isTemporaryId).toBe(true);
 });

@@ -394,3 +394,123 @@ The initial Bun lint and type-check invocations stalled at directory access in t
 Final branch is main at af1bcd9d50c168dadd84d10ab690de15b5f19b08. Peeled v0.12.0 is 6e4cca6bc188d829bc09431080b08ad86e37f3fb. Staging is empty. Git diff --check and untracked whitespace checks passed. The new CI job is the only workflow change.
 
 Real PostgreSQL, Redis, Celery, Provider and browser execution were NOT RUN locally. Build layers, live deployment, production media, recovery runs and a new vulnerability scan remain outside local evidence. No remote or Git mutation was performed. Await ChatGPT Implementation Report Review.
+
+
+## Review Fix 1 — RF-01 through RF-04
+
+The clean review branch was review/v013-atomic6-security-hardening at
+afd0740b1cce4bce00320219b89f682068aa3568. Local main was
+af1bcd9d50c168dadd84d10ab690de15b5f19b08 and peeled v0.12.0 was
+6e4cca6bc188d829bc09431080b08ad86e37f3fb. Initial staging was empty.
+
+- RF-01. The Docker COPY regression found an absent backend README.md. No
+  packaging metadata requires it. The corrected declaration retains the
+  explicit dependency, application, CLI and migration inputs. The new check
+  covers literal local COPY inputs and excludes cross-stage sources.
+- RF-02. The pre-fix hook exposed an available turn slot immediately after
+  final_result, while the assistant write could still be pending. final_result
+  now ends presentation streaming. message_saved only reconciles the matching
+  persisted assistant ID. The worker sends correlated complete after releasing
+  its slot. Stop waits for cancellation cleanup. Safe errors are visible
+  before any assistant output, and a correlated completion terminates rejected
+  turns. Disconnect clears active presentation without marking messages saved.
+  Conversation-scoped queues drain once without a timer. A replacement
+  authenticated socket must open before sending queued work.
+- RF-03. The pre-fix service allowed a 256-character display name, a path-shaped
+  name and a NUL-bearing name to reach persistence without controlled
+  rejection. Upload validation now requires a safe basename of at most 255
+  characters before parser, disk or repository work. Safe display names retain
+  ASCII and Unicode spelling. Physical names are bounded to 255 UTF-8 bytes
+  including the unique prefix. MIME rejection uses fixed text. NUL-bearing
+  extracted text is omitted from database metadata while the original bytes
+  remain downloadable. Compensation for failures after file creation remains
+  a separate review of transaction ownership and ambiguous commit.
+- RF-04. Each PostgreSQL observer waits until pg_blocking_pids reports the
+  expected owner connection among the contender's blockers. The wait is
+  bounded and fails early if the contender finishes before owner commit.
+  Separate connections, persisted-state checks and rollback proof are retained.
+
+Pre-fix backend reproduction recorded 4 failures, 64 deselected, zero skips
+and 54 Pydantic warnings. The focused frontend reproduction recorded one
+failure and four tests skipped by the name filter.
+
+```powershell
+python .cache/atomic4-offline/run.py pytest tests/core/test_deployment_contract.py tests/core/test_atomic6_security.py -k 'backend_copy_sources_exist or invalid_name_before' -q --tb=short
+python .cache/atomic4-offline/run.py frontend test:run src/hooks/use-chat.test.tsx -t 'keeps admission closed'
+```
+
+Final local commands used the existing isolated launcher with
+AGENTFORGE_ENV_FILE=none and synthetic settings.
+
+```powershell
+python .cache/atomic4-offline/run.py pytest tests/test_agents.py tests/test_security.py tests/test_services_conversation.py tests/test_conversation_message_ownership.py tests/api/test_conversation_authorization.py tests/api/test_auth.py tests/core/test_atomic6_security.py tests/core/test_deployment_contract.py tests/core/test_operational_observability.py tests/knowledge/test_document_service.py -q --tb=short
+python .cache/atomic4-offline/run.py pytest tests/api tests/core tests/worker tests/workflow tests/knowledge tests/agent_runtime tests/composition tests/integrations tests/tool tests/schemas tests/workspace tests/test_core.py tests/test_version.py tests/test_security.py tests/test_agents.py tests/test_services_conversation.py tests/test_conversation_message_ownership.py -q --tb=short
+python .cache/atomic4-offline/run.py pytest tests/integration/auth tests/integration/knowledge --collect-only -q
+python .cache/atomic4-offline/run.py frontend test:run
+python .cache/atomic4-offline/run.py frontend test:run src/hooks/use-chat.test.tsx src/lib/upload-request.test.ts src/lib/platform-api-proxy.test.ts src/lib/knowledge/knowledge-proxy.test.ts
+python .cache/atomic4-offline/run.py frontend type-check
+python .cache/atomic4-offline/run.py frontend lint
+python .cache/atomic4-offline/run.py ruff.exe check app tests cli
+python .cache/atomic4-offline/run.py ruff.exe format --check app tests cli
+python .cache/atomic4-offline/run.py ty.exe check
+git diff --check
+```
+
+| Check | Actual result |
+| --- | --- |
+| Backend focused | Exit 0. 228 passed, 54 warnings in 34.18s. |
+| Backend broad | Exit 0. 1468 passed, 150 warnings in 57.63s. |
+| Frontend focused | Exit 0. Test Files  4 passed (4) / Tests  82 passed (82). |
+| Full Vitest | Exit 0. Test Files  42 passed (42) / Tests  1045 passed (1045). |
+| Frontend lint | Exit 0. ✖ 13 problems (0 errors, 13 warnings). |
+| Frontend type-check | Exit 0. No diagnostics. |
+| Ruff | Exit 0. All checks passed!. |
+| Ruff format | Exit 0. 515 files already formatted. |
+| ty | Exit 0. Found 2 diagnostics. |
+| Integration collection | Exit 0. 30 tests collected in 0.38s. |
+
+Final pytest and Vitest runs reported zero failures and skips. An earlier
+post-fix broad attempt had 1,467 passes and one failure when the synthetic
+Uvicorn observability subprocess exceeded its existing 30-second timeout.
+The final broad run passed that test. Backend collection reported 54 Pydantic
+warnings. ty reported the two existing Workflow diagnostics. ESLint reported
+13 warnings and zero errors. Vitest retained its Vite CJS deprecation notice.
+
+Collected authentication integration nodes match the baseline and unchanged
+CI JUnit gates.
+
+```text
+tests/integration/auth/test_chat_attachment_ownership_postgres.py::test_attachment_single_message_policy
+tests/integration/auth/test_chat_attachment_ownership_postgres.py::test_competing_associations
+tests/integration/auth/test_chat_attachment_ownership_postgres.py::test_regeneration_preserves_attachment_and_transcript
+tests/integration/auth/test_refresh_rotation_postgres.py::test_normal_rotation
+tests/integration/auth/test_refresh_rotation_postgres.py::test_old_token_reuse
+tests/integration/auth/test_refresh_rotation_postgres.py::test_concurrent_refresh_single_successor
+tests/integration/auth/test_refresh_rotation_postgres.py::test_replacement_failure_rolls_back
+tests/integration/auth/test_refresh_rotation_postgres.py::test_duplicate_legacy_hash_rejected
+tests/integration/auth/test_refresh_rotation_postgres.py::test_wrong_subject_rejected
+```
+
+Real PostgreSQL (including lock observation), connected browser, Docker builds
+and layers, release scanning, deployment and real service operations were NOT RUN.
+There was no Git write, dependency installation, PR operation or Atomic 7 work.
+Final Git identity matches the initial baseline. Staging is empty. git diff
+--check exited 0. Final git status --short lists exactly the authorized files.
+
+```text
+ M backend/Dockerfile
+ M backend/app/services/agent_session.py
+ M backend/app/services/file_storage.py
+ M backend/app/services/file_upload.py
+ M backend/tests/core/test_atomic6_security.py
+ M backend/tests/core/test_deployment_contract.py
+ M backend/tests/integration/auth/test_chat_attachment_ownership_postgres.py
+ M backend/tests/integration/auth/test_refresh_rotation_postgres.py
+ M backend/tests/test_agents.py
+ M docs/security.md
+ M docs/v0.13/atomic6-security-hardening.md
+ M frontend/src/hooks/use-chat.test.tsx
+ M frontend/src/hooks/use-chat.ts
+```
+
+Await ChatGPT Review Fix 1 Report Review.

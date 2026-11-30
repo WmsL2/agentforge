@@ -78,6 +78,7 @@ async def test_concurrent_refresh_single_successor(refresh_state):
     try:
         async with asyncio.timeout(15):
             async with factory.begin() as owner:
+                owner_pid = await owner.scalar(text("SELECT pg_backend_pid()"))
                 await SessionService(owner).rotate_refresh_token(token)
                 task = asyncio.create_task(contender())
                 pid = await contender_pid
@@ -85,14 +86,14 @@ async def test_concurrent_refresh_single_successor(refresh_state):
                 # Observe a real PostgreSQL lock wait before releasing the owner.
                 async with factory() as observer:
                     while True:
-                        waiting = await observer.scalar(
-                            text(
-                                "SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = :pid"
-                            ),
-                            {"pid": pid},
+                        blockers = await observer.scalar(
+                            text("SELECT pg_blocking_pids(:contender_pid)"), {"contender_pid": pid}
                         )
-                        if waiting:
+                        if owner_pid in blockers:
                             break
+                        if task.done():
+                            task.result()
+                            pytest.fail("Contender completed before owner committed")
                         await asyncio.sleep(0.01)
             assert await task == "rejected"
     finally:

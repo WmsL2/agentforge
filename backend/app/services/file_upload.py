@@ -1,6 +1,7 @@
 """File upload service."""
 
 from typing import Any
+from unicodedata import category
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,7 +33,7 @@ class FileUploadService:
             Tuple of (is_valid, error_message).
         """
         if content_type not in ALLOWED_MIME_TYPES:
-            return False, f"File type '{content_type}' is not supported."
+            return False, "File type is not supported."
         if size > MAX_UPLOAD_SIZE:
             return False, f"File too large. Maximum size is {MAX_UPLOAD_SIZE // (1024 * 1024)}MB."
         return True, None
@@ -102,8 +103,19 @@ class FileUploadService:
         if not is_valid:
             raise BadRequestError(message=error or "Invalid file")
 
+        if (
+            not filename.strip()
+            or len(filename) > 255
+            or filename.endswith((" ", "."))
+            or any(char in '<>:"/\\|?*' or category(char) in {"Cc", "Cs"} for char in filename)
+        ):
+            raise BadRequestError(message="Invalid filename", code="INVALID_FILE_NAME")
+
         file_type = self.classify_file(content_type or "", filename)
         parsed_content = await self.parse_content(file_data, file_type, content_type or "")
+
+        if parsed_content is not None and "\x00" in parsed_content:
+            parsed_content = None
 
         storage = get_file_storage()
         storage_path = await storage.save(str(user_id), filename, file_data)

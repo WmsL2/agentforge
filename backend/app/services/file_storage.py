@@ -68,8 +68,10 @@ def _sanitize_filename(filename: str) -> str:
 
 def make_storage_filename(filename: str) -> str:
     """Create a unique storage filename to prevent collisions and path traversal."""
-    safe = _sanitize_filename(filename)
-    return f"{uuid.uuid4().hex[:12]}_{safe}"
+    prefix = f"{uuid.uuid4().hex[:12]}_"
+    limit = 255 - len(prefix)
+    safe = _sanitize_filename(filename).encode("utf-8")[:limit].decode("utf-8", "ignore")
+    return prefix + safe.rstrip(".")
 
 
 class BaseFileStorage(ABC):

@@ -411,3 +411,27 @@ def test_atomic6_private_context_static_contract(tmp_path):
     assert "COPY app /app/app" in backend
     assert "COPY alembic /app/alembic" in backend
     assert "COPY cli /app/cli" in backend
+
+
+def test_backend_copy_sources_exist():
+    import json
+    import shlex
+
+    context = ROOT / "backend"
+    missing = []
+    for line in (context / "Dockerfile").read_text(encoding="utf-8").splitlines():
+        instruction, _, operands = line.strip().partition(" ")
+        if instruction.upper() != "COPY":
+            continue
+        flags = []
+        while operands.startswith("--"):
+            flag, _, operands = operands.partition(" ")
+            flags.append(flag)
+            operands = operands.lstrip()
+        if any(flag.startswith("--from=") for flag in flags):
+            continue
+        paths = json.loads(operands) if operands.startswith("[") else shlex.split(operands)
+        for source in paths[:-1]:
+            if not (context / source).exists():
+                missing.append(source)
+    assert not missing, f"Missing backend COPY sources: {missing}"

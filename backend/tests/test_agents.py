@@ -116,4 +116,81 @@ async def test_regeneration_uses_context_and_skips_user_persistence(monkeypatch)
         }
     )
     assert load.await_count == 2
-    assert websocket.send_json.call_args.args[0]["type"] == "error"
+    assert [call.args[0]["type"] for call in websocket.send_json.await_args_list[-2:]] == [
+        "error",
+        "complete",
+    ]
+
+
+@pytest.mark.anyio
+async def test_agent_releases_slot_before_publishing_complete(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+
+    from app.services.agent_session import AgentSession
+
+    websocket = AsyncMock()
+    session = AgentSession(websocket, SimpleNamespace(id=uuid4(), email="fake@example.invalid"))
+    output_sent, finish_persistence = asyncio.Event(), asyncio.Event()
+    next_turn = asyncio.Event()
+
+    async def process(frame):
+        if frame["turn_id"] == "first":
+            output_sent.set()
+            await finish_persistence.wait()
+        else:
+            next_turn.set()
+
+    async def send(event):
+        if event["type"] == "complete" and event["data"]["turn_id"] == "first":
+            await session.handle_frame({"message": "next", "turn_id": "next"})
+
+    monkeypatch.setattr(session, "process_message", process)
+    websocket.send_json.side_effect = send
+    async with asyncio.timeout(2):
+        await session.handle_frame({"message": "first", "turn_id": "first"})
+        await output_sent.wait()
+        await session.handle_frame({"message": "too soon", "turn_id": "early"})
+        assert not next_turn.is_set()
+        finish_persistence.set()
+        await next_turn.wait()
+    assert session._turn_task is None
+
+
+@pytest.mark.anyio
+async def test_stop_completes_only_after_cancelled_turn_unwinds(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+
+    from app.services.agent_session import AgentSession
+
+    websocket = AsyncMock()
+    session = AgentSession(websocket, SimpleNamespace(id=uuid4(), email="fake@example.invalid"))
+    started, cleaning, can_finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def process(_frame):
+        try:
+            started.set()
+            await asyncio.Event().wait()
+        finally:
+            cleaning.set()
+            await can_finish.wait()
+
+    monkeypatch.setattr(session, "process_message", process)
+    async with asyncio.timeout(2):
+        await session.handle_frame({"message": "first", "turn_id": "first"})
+        await started.wait()
+        stop = asyncio.create_task(session.handle_frame({"type": "stop"}))
+        await cleaning.wait()
+        websocket.send_json.assert_not_awaited()
+        assert session._turn_task is not None
+        can_finish.set()
+        await stop
+    assert session._turn_task is None
+    websocket.send_json.assert_awaited_once_with(
+        {"type": "complete", "data": {"conversation_id": None, "turn_id": "first", "stopped": True}}
+    )

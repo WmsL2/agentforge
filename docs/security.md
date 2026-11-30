@@ -51,7 +51,10 @@ Private file downloads verify ownership, stream content, use private no-store an
 nosniff, and apply a sandboxed CSP. Image and PDF previews require recognized byte
 signatures. HTML, script and XML text is served inertly, and the HTML viewer shows
 escaped source. Explicit download selects attachment disposition with UTF-8 filename
-encoding. The chat storage resolver protects an operator-controlled root, rejects
+encoding. New chat uploads require a safe basename of at most 255 characters
+before parsing or writing. The physical name, including its unique prefix, is
+limited to 255 UTF-8 bytes. Text extraction containing a NUL is omitted from
+metadata while the original download bytes are preserved. The chat storage resolver protects an operator-controlled root, rejects
 unsafe path components and aliases, checks regular files, and creates files exclusively.
 Operating-system races involving hostile access to storage require deployment isolation.
 Knowledge downloads retain their existing policy and preview-only reconciliation.
@@ -67,7 +70,10 @@ its slot until completion.
 
 Agent text frames are bounded at 128 KiB, prompts at 32,000 characters and
 attachments at 10 UUIDs. Persisted model history uses at most 32 messages and
-32,000 characters. Each connection runs one turn at a time. Existing Knowledge
+32,000 characters. Each connection runs one turn at a time. The browser submits a bounded turn
+correlation ID. Output and assistant commit acknowledgements leave admission
+closed. The server emits the correlated completion message after releasing the
+turn slot, including after validation failure or stop cleanup. Existing Knowledge
 Agent, embedding and workflow resource controls apply at their respective entry
 points. Native parsing and Provider cancellation may be cooperative.
 

@@ -108,15 +108,20 @@ async def test_competing_associations(committed_attachments):
     try:
         async with asyncio.timeout(15):
             async with factory.begin() as db:
+                owner_pid = await db.scalar(text("SELECT pg_backend_pid()"))
                 await ConversationService(db).link_files_to_message(
                     first, [str(owned_file)], actor_user_id=owner
                 )
                 task = asyncio.create_task(compete())
                 contender = await pid
                 async with factory() as observer:
-                    while not await observer.scalar(
-                        text("SELECT cardinality(pg_blocking_pids(:pid)) > 0"), {"pid": contender}
-                    ):
+                    while True:
+                        blockers = await observer.scalar(
+                            text("SELECT pg_blocking_pids(:contender_pid)"),
+                            {"contender_pid": contender},
+                        )
+                        if owner_pid in blockers:
+                            break
                         if task.done():
                             task.result()
                             pytest.fail("Contender completed before owner committed")

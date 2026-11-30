@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import uuid4
 
 import jwt
@@ -178,3 +178,67 @@ async def test_rotation_rejects_wrong_type_before_database():
     with pytest.raises(AuthenticationError):
         await SessionService(db).rotate_refresh_token(create_access_token(uuid4()))
     db.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("name", ["a" * 256, "../outside.txt", "bad\x00.txt"])
+async def test_upload_rejects_invalid_name_before_side_effects(monkeypatch, name):
+    from app.core.exceptions import BadRequestError
+    from app.services.file_upload import FileUploadService
+
+    service = FileUploadService(AsyncMock())
+    parser = AsyncMock(return_value="text")
+    storage = AsyncMock()
+    repository = AsyncMock()
+    monkeypatch.setattr(service, "parse_content", parser)
+    monkeypatch.setattr("app.services.file_upload.get_file_storage", lambda: storage)
+    monkeypatch.setattr(service, "create_chat_file", repository)
+    with pytest.raises(BadRequestError, match="Invalid filename"):
+        await service.upload(
+            user_id=uuid4(), file_data=b"text", filename=name, content_type="text/plain"
+        )
+    parser.assert_not_awaited()
+    storage.save.assert_not_awaited()
+    repository.assert_not_awaited()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("name", ["report.txt", "中文报告.txt", "a" * 255, "界" * 255])
+async def test_upload_preserves_safe_display_name_and_bounds_physical_name(monkeypatch, name):
+    from app.services.file_storage import make_storage_filename
+    from app.services.file_upload import FileUploadService
+
+    user_id = uuid4()
+    service = FileUploadService(AsyncMock())
+    repository = AsyncMock()
+    storage = AsyncMock()
+    storage.save.side_effect = lambda owner, filename, _: (
+        f"{owner}/{make_storage_filename(filename)}"
+    )
+    monkeypatch.setattr(service, "create_chat_file", repository)
+    monkeypatch.setattr("app.services.file_upload.get_file_storage", lambda: storage)
+
+    await service.upload(
+        user_id=user_id, file_data=b"hello\x00world", filename=name, content_type="text/plain"
+    )
+
+    storage.save.assert_awaited_once_with(str(user_id), name, b"hello\x00world")
+    metadata = repository.await_args.kwargs
+    assert metadata["filename"] == name
+    assert metadata["parsed_content"] is None
+    physical_name = metadata["storage_path"].split("/")[-1]
+    assert len(physical_name.encode("utf-8")) <= 255
+
+
+@pytest.mark.anyio
+async def test_upload_rejects_unsupported_mime_without_echo(monkeypatch):
+    from app.core.exceptions import BadRequestError
+    from app.services.file_upload import FileUploadService
+
+    storage_factory = Mock()
+    monkeypatch.setattr("app.services.file_upload.get_file_storage", storage_factory)
+    with pytest.raises(BadRequestError, match=r"^File type is not supported\.$"):
+        await FileUploadService(AsyncMock()).upload(
+            user_id=uuid4(), file_data=b"hello", filename="readme.txt", content_type="private-input"
+        )
+    storage_factory.assert_not_called()

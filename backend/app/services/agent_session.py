@@ -49,6 +49,7 @@ class AgentSession:
         # persist_assistant_turn(thinking=...) like the PydanticAI session does.
         self._thinking_streamed: bool = False
         self._turn_task: asyncio.Task[None] | None = None
+        self._turn_id: str | None = None
 
     async def handle_frame(self, data: dict[str, Any]) -> None:
         """Dispatch one incoming WebSocket frame.
@@ -57,10 +58,19 @@ class AgentSession:
         a cancellable background task. Clients serialize turns, so a frame that
         arrives while a turn is running is ignored.
         """
+        if self._turn_task is not None and (
+            not isinstance(data, dict) or data.get("type") != "stop"
+        ):
+            return
         if not isinstance(data, dict):
-            await send_event(self.websocket, "error", {"message": "Invalid message"})
+            await self._reject_frame(None)
             return
         msg_type = data.get("type")
+        turn_id = data.get("turn_id")
+        valid_turn_id = turn_id is None or (isinstance(turn_id, str) and 0 < len(turn_id) <= 64)
+        if not valid_turn_id:
+            await self._reject_frame(None)
+            return
 
         if msg_type == "stop":
             await self._cancel_turn()
@@ -72,15 +82,12 @@ class AgentSession:
         # through would start a turn with an empty message and answer the user
         # with "Empty message".
         if msg_type is not None and not isinstance(msg_type, str):
-            await send_event(self.websocket, "error", {"message": "Invalid message"})
+            await self._reject_frame(turn_id)
             return
         if msg_type is not None and msg_type not in self._HANDLED_FRAME_TYPES:
             logger.debug("Ignoring unsupported control frame")
             return
 
-        if self._turn_task is not None and not self._turn_task.done():
-            logger.warning("Ignoring message received while a turn is already in progress")
-            return
         message = data.get("message", "")
         files = data.get("file_ids", [])
         valid = (
@@ -98,7 +105,14 @@ class AgentSession:
         )
         try:
             if msg_type == "regenerate":
-                allowed = {"type", "conversation_id", "user_message_id", "model", "thinking_effort"}
+                allowed = {
+                    "type",
+                    "conversation_id",
+                    "user_message_id",
+                    "model",
+                    "thinking_effort",
+                    "turn_id",
+                }
                 valid = valid and data.keys() <= allowed
                 UUID(data["user_message_id"])
                 UUID(data["conversation_id"])
@@ -108,16 +122,37 @@ class AgentSession:
         except (ValueError, TypeError, AttributeError, KeyError):
             valid = False
         if not valid:
-            await send_event(self.websocket, "error", {"message": "Invalid message"})
+            await self._reject_frame(turn_id)
             return
         task = asyncio.create_task(self._run_turn(data))
         self._turn_task = task
+        self._turn_id = turn_id
         task.add_done_callback(self._on_turn_done)
 
+    async def _reject_frame(self, turn_id: str | None) -> None:
+        await self._send_turn_error("Invalid message", turn_id)
+        await self._send_complete(turn_id)
+
+    async def _send_turn_error(self, message: str, turn_id: str | None) -> None:
+        payload = {"message": message}
+        if turn_id is not None:
+            payload["turn_id"] = turn_id
+        await send_event(self.websocket, "error", payload)
+
+    async def _send_complete(self, turn_id: str | None, *, stopped: bool = False) -> None:
+        data: dict[str, str | bool | None] = {
+            "conversation_id": self.current_conversation_id,
+            "turn_id": turn_id,
+        }
+        if stopped:
+            data["stopped"] = True
+        await send_event(self.websocket, "complete", data)
+
     def _on_turn_done(self, task: asyncio.Task[None]) -> None:
-        """Clear the turn slot and surface unexpected crashes."""
+        """Surface transport failures and clear only this task's slot."""
         if self._turn_task is task:
             self._turn_task = None
+            self._turn_id = None
         if not task.cancelled():
             exc = task.exception()
             if isinstance(exc, WebSocketDisconnect):
@@ -126,32 +161,30 @@ class AgentSession:
                 logger.error("Agent turn task crashed")
 
     async def _run_turn(self, data: dict[str, Any]) -> None:
-        """Run one turn, emitting a terminal ``complete`` even when stopped."""
-        try:
-            await self.process_message(data)
-        except asyncio.CancelledError:
-            await send_event(
-                self.websocket,
-                "complete",
-                {
-                    "conversation_id": self.current_conversation_id,
-                    "stopped": True,
-                },
-            )
-            raise
+        """Release admission after work finishes, before publishing completion."""
+        await self.process_message(data)
+        self._turn_task = None
+        self._turn_id = None
+        await self._send_complete(data.get("turn_id"))
 
-    async def _cancel_turn(self) -> None:
-        """Cancel the in-flight turn task and wait for it to unwind."""
+    async def _cancel_turn(self, *, notify: bool = True) -> None:
+        """Wait for cleanup before admitting another turn on this connection."""
         task = self._turn_task
         if task is None or task.done():
             return
+        turn_id = self._turn_id
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
+        if self._turn_task is task:
+            self._turn_task = None
+            self._turn_id = None
+        if notify:
+            await self._send_complete(turn_id, stopped=True)
 
     async def shutdown(self) -> None:
         """Cancel any in-flight turn."""
-        await self._cancel_turn()
+        await self._cancel_turn(notify=False)
 
     async def process_message(self, data: dict[str, Any]) -> None:
         """Process one user turn: persist input, run the agent, stream events, persist output."""
@@ -167,7 +200,7 @@ class AgentSession:
                 )
             else:
                 if not user_message and not file_ids:
-                    await send_event(self.websocket, "error", {"message": "Empty message"})
+                    await self._send_turn_error("Empty message", data.get("turn_id"))
                     return
                 conversation_id, created, message_id, history = await persist_user_turn(
                     self.user,
@@ -220,20 +253,16 @@ class AgentSession:
                     "message_saved",
                     {
                         "message_id": assistant_msg_id,
+                        "turn_id": data.get("turn_id"),
                         "conversation_id": self.current_conversation_id,
                     },
                 )
 
-            await send_event(
-                self.websocket,
-                "complete",
-                {"conversation_id": self.current_conversation_id},
-            )
         except WebSocketDisconnect:
             raise
         except Exception:
             logger.error("Agent request failed")
-            await send_event(self.websocket, "error", {"message": "Agent request failed"})
+            await self._send_turn_error("Agent request failed", data.get("turn_id"))
 
     async def _stream_agent_response(
         self,
