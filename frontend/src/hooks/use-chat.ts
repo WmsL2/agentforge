@@ -25,6 +25,10 @@ export interface QueuedMessage {
   files?: ChatMessageFile[];
 }
 
+export function isPersistedMessageId(value: string): boolean {
+  return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+}
+
 interface UseChatOptions {
   conversationId?: string | null;
   onConversationCreated?: (conversationId: string) => void;
@@ -103,17 +107,39 @@ export function useChat(options: UseChatOptions = {}) {
       switch (wsEvent.type) {
         case "conversation_created": {
           // Handle new conversation created by backend
-          const { conversation_id } = wsEvent.data as { conversation_id: string };
+          const { conversation_id, client_message_id } = wsEvent.data as {
+            conversation_id: string; client_message_id?: string;
+          };
+          if (client_message_id && (useConversationStore.getState().currentConversationId ||
+            !useChatStore.getState().messages.some((msg) => msg.id === client_message_id &&
+              msg.role === "user" && msg.isTemporaryId && !msg.conversationId))) break;
           setCurrentConversationId(conversation_id);
           // Reflect the new ID in the URL so the page is refreshable + shareable.
           setUrlParam("id", conversation_id);
           // Update all messages that don't have a conversationId yet
           const { updateMessagesWhere } = useChatStore.getState();
           updateMessagesWhere(
-            (msg) => !msg.conversationId,
+            (msg) => !msg.conversationId && (!client_message_id || msg.id === client_message_id),
             (msg) => ({ ...msg, conversationId: conversation_id }),
           );
           onConversationCreated?.(conversation_id);
+          break;
+        }
+
+        case "user_message_saved": {
+          const { client_message_id, message_id, conversation_id } = wsEvent.data as {
+            client_message_id?: string;
+            message_id: string;
+            conversation_id: string;
+          };
+          if (!client_message_id || !isPersistedMessageId(message_id)) break;
+          const active = useConversationStore.getState().currentConversationId ?? conversationId;
+          if (active !== conversation_id) break;
+          useChatStore.getState().updateMessagesWhere(
+            (msg) => msg.role === "user" && !!msg.isTemporaryId &&
+              msg.id === client_message_id && msg.conversationId === conversation_id,
+            (msg) => ({ ...msg, id: message_id, isTemporaryId: false }),
+          );
           break;
         }
 
@@ -356,6 +382,11 @@ export function useChat(options: UseChatOptions = {}) {
     // The hook only calls this on genuine drops (not deliberate disconnects),
     // and the ref keeps concurrent reconnect attempts from stampeding /me.
     onClose: () => {
+      setIsProcessing(false);
+      if (currentMessageIdRef.current) {
+        updateMessage(currentMessageIdRef.current, (msg) => ({ ...msg, isStreaming: false }));
+        setCurrentMessageId(null);
+      }
       if (refreshingRef.current) return;
       refreshingRef.current = true;
       void (async () => {
@@ -386,6 +417,7 @@ export function useChat(options: UseChatOptions = {}) {
       const userMessageId = nanoid();
       addMessage({
         id: userMessageId,
+        isTemporaryId: true,
         role: "user",
         content,
         timestamp: new Date(),
@@ -396,6 +428,7 @@ export function useChat(options: UseChatOptions = {}) {
       setIsProcessing(true);
       const payload: Record<string, unknown> = {
         message: content,
+        client_message_id: userMessageId,
         conversation_id: conversationId || null,
       };
       if (fileIds?.length) payload.file_ids = fileIds;
@@ -422,6 +455,20 @@ export function useChat(options: UseChatOptions = {}) {
     },
     [isProcessing, isConnected, doSend],
   );
+
+  const regenerate = useCallback((userMessageId: string, targetConversationId: string) => {
+    if (!isConnected || isProcessing || !isPersistedMessageId(userMessageId) ||
+        !isPersistedMessageId(targetConversationId) || targetConversationId !== conversationId ||
+        useConversationStore.getState().currentConversationId !== targetConversationId) return;
+    setIsProcessing(true);
+    sendMessage({
+      type: "regenerate",
+      conversation_id: targetConversationId,
+      user_message_id: userMessageId,
+      ...(modelRef.current && { model: modelRef.current }),
+      ...(thinkingEffortRef.current && { thinking_effort: thinkingEffortRef.current }),
+    });
+  }, [isConnected, isProcessing, conversationId, sendMessage]);
 
   const cancelQueued = useCallback((id: string) => {
     messageQueueRef.current = messageQueueRef.current.filter((q) => q.id !== id);
@@ -517,6 +564,7 @@ export function useChat(options: UseChatOptions = {}) {
     connect,
     disconnect,
     sendMessage: sendChatMessage,
+    regenerate,
     stopGeneration,
     clearMessages,
     queuedMessages,

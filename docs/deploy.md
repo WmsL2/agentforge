@@ -106,7 +106,7 @@ NEXT_PUBLIC_WS_URL and NEXT_PUBLIC_SITE_URL are public browser-reachable build
 inputs, not container DNS or private credentials. Changing them requires a new
 frontend artifact. BACKEND_URL remains http://app:8000 internally. COOKIE_SECURE
 stays true by default: plain HTTP is not a supported workaround for production
-authentication. TLS/proxy/public exposure is Atomic 6; no nginx config is supplied.
+authentication. See [Security](security.md) for trusted ingress, TLS and public exposure policy.
 
 Project-scoped postgres_data, redis_data and media_data volumes preserve existing
 mount destinations. API/Worker share the same private-media volume and backend

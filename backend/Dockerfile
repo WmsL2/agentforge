@@ -23,7 +23,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-install-project --no-dev
 
 # Copy application
-COPY . /app
+COPY pyproject.toml uv.lock README.md alembic.ini /app/
+COPY app /app/app
+COPY cli /app/cli
+COPY alembic /app/alembic
 
 # Install project
 RUN --mount=type=cache,target=/root/.cache/uv \

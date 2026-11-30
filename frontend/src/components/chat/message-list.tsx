@@ -1,6 +1,7 @@
 "use client";
 
 import type { ChatMessage } from "@/types";
+import { isPersistedMessageId } from "@/hooks/use-chat";
 import { MessageItem } from "./message-item";
 
 interface MessageListProps {
@@ -32,6 +33,13 @@ export function MessageList({ messages, onRegenerate }: MessageListProps) {
     return -1;
   })();
 
+  const latestUser = [...messages].reverse().find((message) => message.role === "user");
+  const assistant = messages[lastAssistantIndex];
+  const canRegenerate = latestUser && assistant && !latestUser.isTemporaryId &&
+    !assistant.isTemporaryId && isPersistedMessageId(latestUser.id) &&
+    !!latestUser.conversationId && latestUser.conversationId === assistant.conversationId &&
+    messages.indexOf(latestUser) < lastAssistantIndex;
+
   return (
     <div className="space-y-0">
       {messages.map((message, index) => (
@@ -40,7 +48,7 @@ export function MessageList({ messages, onRegenerate }: MessageListProps) {
           message={message}
           groupPosition={getGroupPosition(message)}
           onRegenerate={
-            onRegenerate && index === lastAssistantIndex && !message.isStreaming
+            onRegenerate && canRegenerate && index === lastAssistantIndex && !message.isStreaming
               ? () => onRegenerate(message.id)
               : undefined
           }

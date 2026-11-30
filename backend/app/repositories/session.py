@@ -17,12 +17,15 @@ async def get_by_id(db: AsyncSession, session_id: UUID) -> Session | None:
 async def get_by_refresh_token_hash(db: AsyncSession, token_hash: str) -> Session | None:
     """Get session by refresh token hash."""
     result = await db.execute(
-        select(Session).where(
+        select(Session)
+        .where(
             Session.refresh_token_hash == token_hash,
             Session.is_active.is_(True),
         )
+        .limit(2)
     )
-    return result.scalar_one_or_none()
+    sessions = result.scalars().all()
+    return sessions[0] if len(sessions) == 1 else None
 
 
 async def get_user_sessions(
@@ -104,3 +107,15 @@ async def deactivate_by_refresh_token_hash(db: AsyncSession, token_hash: str) ->
         db.add(session)
         await db.flush()
     return session
+
+
+async def lock_refresh_sessions(db: AsyncSession, token_hash: str) -> list[Session]:
+    """Lock every matching legacy row, including inactive rows, in stable order."""
+    result = await db.scalars(
+        select(Session)
+        .where(Session.refresh_token_hash == token_hash)
+        .order_by(Session.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return list(result.all())

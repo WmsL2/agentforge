@@ -209,8 +209,7 @@ function VideoViewer({ url, filename }: { url: string; filename: string }) {
 }
 
 function HtmlViewer({ url }: { url: string }) {
-  // Sandboxed: no script execution, no same-origin access. The user can still
-  // see the rendered HTML (incl. styles) but untrusted content can't escape.
+  // Display uploaded HTML as escaped source, without loading external resources.
   const [html, setHtml] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -233,12 +232,7 @@ function HtmlViewer({ url }: { url: string }) {
   if (html === null) return <LoadingState />;
 
   return (
-    <iframe
-      sandbox=""
-      srcDoc={html}
-      title="HTML preview"
-      className="block min-h-0 w-full flex-1 border-0 bg-white"
-    />
+    <pre className="overflow-auto whitespace-pre-wrap p-4 text-sm">{html}</pre>
   );
 }
 

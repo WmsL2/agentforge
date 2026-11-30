@@ -6,6 +6,7 @@ Files are organized per-user: {storage_root}/{user_id}/{uuid}_{filename}
 
 import logging
 import re
+import stat
 import uuid
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -62,7 +63,7 @@ def _sanitize_filename(filename: str) -> str:
     """
     base = Path(filename).name.replace("\x00", "")
     cleaned = _UNSAFE_FILENAME_CHARS.sub("_", base).strip("._")
-    return cleaned or "file"
+    return cleaned[:180] or "file"
 
 
 def make_storage_filename(filename: str) -> str:
@@ -100,30 +101,46 @@ class LocalFileStorage(BaseFileStorage):
 
     def _resolve_safe_path(self, storage_path: str) -> Path:
         """Resolve a storage path under base_dir, rejecting traversal attempts."""
-        base = self.base_dir.resolve()
-        candidate = (base / storage_path).resolve()
-        if base != candidate and base not in candidate.parents:
-            raise ValueError(f"Path escapes storage root: {storage_path}")
+        root = self.base_dir.absolute()
+        if root.is_symlink() or root.resolve() != root:
+            raise ValueError("Unsafe storage root")
+        path = Path(storage_path)
+        if (
+            path.anchor
+            or path.is_absolute()
+            or not path.parts
+            or any(part in {".", ".."} or ":" in part for part in path.parts)
+            or "\\" in storage_path
+        ):
+            raise ValueError("Unsafe storage path")
+        candidate = root
+        for part in path.parts:
+            candidate = candidate / part
+            if candidate.is_symlink() or candidate.resolve() != candidate:
+                raise ValueError("Unsafe storage path")
         return candidate
 
     async def save(self, user_id: str, filename: str, data: bytes) -> str:
-        safe_user = _sanitize_filename(user_id)
-        user_dir = self.base_dir / safe_user
-        user_dir.mkdir(parents=True, exist_ok=True)
-        storage_name = make_storage_filename(filename)
-        file_path = user_dir / storage_name
-        file_path.write_bytes(data)
-        return f"{safe_user}/{storage_name}"
+        if user_id != _sanitize_filename(user_id):
+            raise ValueError("Unsafe user directory")
+        storage_path = f"{user_id}/{make_storage_filename(filename)}"
+        file_path = self._resolve_safe_path(storage_path)
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        with file_path.open("xb") as output:
+            output.write(data)
+        return storage_path
 
     async def load(self, storage_path: str) -> bytes:
         file_path = self._resolve_safe_path(storage_path)
-        if not file_path.exists():
+        if not file_path.is_file():
             raise FileNotFoundError(f"File not found: {storage_path}")
         return file_path.read_bytes()
 
     async def delete(self, storage_path: str) -> None:
         file_path = self._resolve_safe_path(storage_path)
         if file_path.exists():
+            if not stat.S_ISREG(file_path.stat().st_mode):
+                raise ValueError("Expected regular file")
             file_path.unlink()
 
     def get_full_path(self, storage_path: str) -> Path | None:
@@ -132,7 +149,7 @@ class LocalFileStorage(BaseFileStorage):
             file_path = self._resolve_safe_path(storage_path)
         except ValueError:
             return None
-        return file_path if file_path.exists() else None
+        return file_path if file_path.is_file() else None
 
 
 def get_file_storage() -> BaseFileStorage:

@@ -77,6 +77,7 @@ export function ChatContainer() {
     sendResumeDecisions,
     pendingQuestions,
     sendAskUserResponses,
+    regenerate,
   } = useChat({
     conversationId:
       currentConversationId,
@@ -249,28 +250,13 @@ export function ChatContainer() {
 
         if (index < 0) return;
 
-        for (
-          let i = index - 1;
-          i >= 0;
-          i--
-        ) {
-          const message =
-            messages[i];
-
-          if (
-            message?.role === "user"
-          ) {
-            sendMessage(
-              message.content,
-              message.fileIds,
-              message.files,
-            );
-
-            return;
-          }
-        }
+        const source = messages.slice(0, index).reverse().find((message) => message.role === "user");
+        if (!source || source.isTemporaryId || !currentConversationId ||
+            source.conversationId !== currentConversationId ||
+            messages.slice(index + 1).some((message) => message.role === "user")) return;
+        regenerate(source.id, currentConversationId);
       },
-      [messages, sendMessage],
+      [messages, currentConversationId, regenerate],
     );
 
   return (
@@ -293,7 +279,7 @@ export function ChatContainer() {
         setThinkingEffort
       }
       onRegenerate={
-        handleRegenerate
+        isConnected && !isProcessing ? handleRegenerate : undefined
       }
       queuedMessages={
         queuedMessages

@@ -760,28 +760,22 @@ class TestConversationServiceLinkFiles:
     @pytest.mark.anyio
     async def test_link_files_empty_list_returns_early(self, service: ConversationService):
         """link_files_to_message returns immediately for empty file list."""
-        await service.link_files_to_message(uuid4(), [])
+        await service.link_files_to_message(uuid4(), [], actor_user_id=uuid4())
 
         # Should not call db.execute for empty list
         service.db.execute.assert_not_called()
 
     @pytest.mark.anyio
     async def test_link_files_calls_db(self, service: ConversationService):
-        """link_files_to_message executes update and flushes."""
-        msg_id = uuid4()
-        file_ids = [str(uuid4()), str(uuid4())]
-
-        with (
-            patch("app.db.models.chat_file.ChatFile") as mock_chat_file,
-            patch("sqlalchemy.update") as mock_sa_update,
-        ):
-            mock_chat_file.id.in_ = MagicMock()
-            mock_sa_update.return_value.where.return_value.values.return_value = "stmt"
-
-            await service.link_files_to_message(msg_id, file_ids)
-
-            service.db.execute.assert_called_once()
-            service.db.flush.assert_called_once()
+        """Pass canonical deduplicated IDs and the trusted actor to the repository."""
+        msg_id, actor, file_id = uuid4(), uuid4(), uuid4()
+        with patch("app.services.conversation.chat_file_repo.link_to_message") as link:
+            await service.link_files_to_message(
+                msg_id, [str(file_id), str(file_id)], actor_user_id=actor
+            )
+            link.assert_awaited_once_with(
+                service.db, message_id=msg_id, file_ids={file_id}, actor_user_id=actor
+            )
 
 
 class TestConversationServiceExportAll:

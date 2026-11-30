@@ -1,0 +1,113 @@
+# AgentForge security and deployment boundaries
+
+## Identity and authorization
+
+REST and WebSocket authenticate access JWTs with the configured key and algorithm.
+Issued tokens require expiration, string subject and a recognized purpose. UUIDs are
+required at user boundaries. Disabled and missing accounts cannot authenticate.
+Reset and magic-link epochs continue to govern single-use redemption. New refresh
+tokens carry a random token ID. Valid legacy refresh tokens may omit it. Refresh
+validates the signature, purpose, expiry and stored owner, then locks matching
+session rows before consuming an active session. Ambiguous matches are rejected.
+Invalidation and successor persistence share a request transaction. Logout removes
+refresh capability. Existing access tokens retain their short expiry, and an
+established socket may continue until disconnected.
+
+Workspace authorization evaluates persisted membership and the existing permission
+matrix on each Workspace resource boundary. Agent writes independently require
+strict conversation ownership. Ownerless conversations are ineligible for Agent
+writes. Existing administrator read paths follow their existing contract.
+
+The authenticated actor is passed through Agent persistence. Attachment association
+validates the target conversation and message under database locks, locks candidate
+files by ID and validates the entire owned batch before updating it. Duplicate IDs
+collapse to one ID. Association with the same message is idempotent. A link to another
+message is rejected. Missing and foreign attachments use one safe error. A rejected
+association rolls back the new user message. Historical associations remain subject
+to separate review if a data issue is discovered.
+
+After commit, `user_message_saved` reconciles the optimistic client ID with the
+persisted message UUID. Client IDs are bounded correlation metadata. Regeneration
+accepts the conversation and original user-message UUIDs. The server checks that the
+target is the latest user message, has a later assistant answer, and has only owned
+attached files. Ordering uses creation time with UUID as a deterministic tie-breaker.
+Regeneration preserves the user message, files and previous answers and writes a
+new assistant reply. Ownership and eligibility are checked again before writing it.
+The Agent builds bounded model history from the persisted transcript prefix. For
+consecutive assistant replies the most recent reply is used in effective context.
+Prior versions remain visible in the transcript. Attachment authorization does not
+add multimodal inference. Provider work takes place between short database
+transactions, so a concurrent user turn can make an in-flight regeneration stale
+before it saves.
+
+## Browser, media and resource controls
+
+WebSocket browser origins must be exact configured HTTP(S) origins. Explicit
+token subprotocol authentication is required when Origin is absent. Cookie
+authentication requires an approved origin. The application may echo the
+`chat` subprotocol. Query parameters are outside the authentication contract.
+
+Private file downloads verify ownership, stream content, use private no-store and
+nosniff, and apply a sandboxed CSP. Image and PDF previews require recognized byte
+signatures. HTML, script and XML text is served inertly, and the HTML viewer shows
+escaped source. Explicit download selects attachment disposition with UTF-8 filename
+encoding. The chat storage resolver protects an operator-controlled root, rejects
+unsafe path components and aliases, checks regular files, and creates files exclusively.
+Operating-system races involving hostile access to storage require deployment isolation.
+Knowledge downloads retain their existing policy and preview-only reconciliation.
+
+Upload routes accept at most 10 MiB of file data and 10 MiB plus 256 KiB of HTTP body.
+The body guard checks declared size and counts actual bytes before multipart parsing.
+A bounded multipart upload contains one file and zero extra fields at ingress.
+Frontend proxies buffer within the same request budget before parsing FormData.
+PDF and DOCX extraction reuse bounded document parsing with four shared slots,
+200 PDF pages, 2 million extracted characters, 10,000 archive entries and 50 MiB
+of expanded DOCX payload with a 100:1 ratio. A timed-out or cancelled thread holds
+its slot until completion.
+
+Agent text frames are bounded at 128 KiB, prompts at 32,000 characters and
+attachments at 10 UUIDs. Persisted model history uses at most 32 messages and
+32,000 characters. Each connection runs one turn at a time. Existing Knowledge
+Agent, embedding and workflow resource controls apply at their respective entry
+points. Native parsing and Provider cancellation may be cooperative.
+
+The anonymous Redis rate limiter is attached to password login and registration,
+with a default five attempts per IP per 15 minutes. Its storage fails open on
+Redis errors. The reusable authenticated dependency supports app-admin bypass
+and category-specific limits. Category definitions alone do not enforce admission.
+Storage soft limits, worker concurrency and per-request limits do not establish
+cross-process storage quotas, global queue quotas or commercial spending ceilings.
+
+## Deployment and release
+
+Keep credentials in production configuration inputs, preserve secure cookies
+and use HTTPS/WSS with an explicit public frontend origin in CORS. Terminate
+TLS at an operator-managed reverse proxy. Permit forwarded headers only from
+enumerated proxy addresses or trusted internal proxy networks, and strip incoming
+forwarded headers at the public boundary. Align public URL, origin, cookie and
+WebSocket settings. The Compose defaults bind API, frontend and Flower to loopback,
+and PostgreSQL and Redis use the internal backend network. Keep Flower and admin
+routes restricted to operator networks. Restrict health and readiness at the
+public proxy while preserving internal probes. Metrics remains API-key protected.
+Keep the key server-side. Limit backup and private-media access as described in
+[Recovery](recovery.md).
+
+Production settings guard secret loading. Application diagnostics use bounded
+messages and request IDs. Avoid logging authentication headers, token-bearing
+WebSocket protocols, raw response exceptions and private file content.
+
+Build contexts exclude runtime media, local environments, databases, caches,
+archives and common credential files. Backend copies explicit source and migration
+inputs. Docker context and image-layer exclusion require runtime evidence.
+
+Use the existing pip-audit gate and review the Trivy HIGH/CRITICAL report for every
+release candidate. A release with a fixable CRITICAL or HIGH record requires
+verified remediation or an explicit, time-limited maintainer exception with owner
+and rationale. For unavailable fixes or uncertain reachability, document the
+records, exposure assessment, mitigations, re-review date and explicit maintainer
+decision. Preserve any unresolved evidence in the release record. The Trivy job
+is informational and a successful run can report vulnerabilities.
+
+Authorized runtime checks for PostgreSQL ownership and refresh concurrency run in
+dedicated CI. Connected browser behavior, image layers, public TLS, DNS, proxy and
+firewall behavior remain unverified in this local implementation.

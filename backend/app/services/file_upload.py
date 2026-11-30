@@ -1,7 +1,5 @@
 """File upload service."""
 
-import io
-import logging
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,8 +13,6 @@ from app.services.file_storage import (
     classify_file,
     get_file_storage,
 )
-
-logger = logging.getLogger(__name__)
 
 
 class FileUploadService:
@@ -56,12 +52,29 @@ class FileUploadService:
 
         Returns extracted text content or None if parsing fails.
         """
+        from app.core.exceptions import BadRequestError
+        from app.services.knowledge.document_parser import MAX_TEXT_CHARS, KnowledgeDocumentParser
+        from app.services.knowledge.document_service import parse_document_bounded
+
         if file_type == "text":
-            return self._parse_text_content(data, mime_type)
-        elif file_type == "pdf":
-            return self._parse_pdf_content(data)
-        elif file_type == "docx":
-            return self._parse_docx_content(data)
+            text = self._parse_text_content(data, mime_type)
+            return text if text is not None and len(text) <= MAX_TEXT_CHARS else None
+        if file_type in {"pdf", "docx"}:
+            parser = KnowledgeDocumentParser()
+            extension = ".pdf" if file_type == "pdf" else ".docx"
+            declared = (
+                "application/pdf"
+                if file_type == "pdf"
+                else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            )
+            # Reuse A5's bounded slots and timeout accounting, including cancellation.
+            try:
+                parsed = await parse_document_bounded(
+                    parser, data=data, filename="attachment" + extension, mime_type=declared
+                )
+                return parsed.content
+            except BadRequestError:
+                return None
         return None
 
     @staticmethod
@@ -70,48 +83,6 @@ class FileUploadService:
         try:
             return data.decode("utf-8")
         except (UnicodeDecodeError, ValueError):
-            return None
-
-    @staticmethod
-    def _parse_pdf_content(data: bytes) -> str | None:
-        """Extract text from PDF using PyMuPDF."""
-        try:
-            import pymupdf
-
-            doc: Any = pymupdf.open(stream=data, filetype="pdf")  # type: ignore[no-untyped-call,unused-ignore]
-            texts = []
-            for page in doc:
-                blocks = page.get_text("blocks")
-                for b in blocks:
-                    if b[6] == 0:
-                        text = b[4].strip()
-                        if text:
-                            texts.append(text)
-                try:
-                    tables = page.find_tables()
-                    if tables and tables.tables:
-                        for table in tables.tables:
-                            df = table.to_pandas()
-                            if not df.empty:
-                                texts.append(df.to_markdown(index=False))
-                except Exception:
-                    pass
-            doc.close()
-            return "\n\n".join(texts) if texts else None
-        except Exception as e:
-            logger.warning("PDF parsing failed: %s", e)
-            return None
-
-    @staticmethod
-    def _parse_docx_content(data: bytes) -> str | None:
-        """Extract text from DOCX."""
-        try:
-            from docx import Document as DOCXDocument
-
-            doc: Any = DOCXDocument(io.BytesIO(data))
-            return "\n".join(p.text for p in doc.paragraphs if p.text.strip())
-        except Exception as e:
-            logger.warning("DOCX parsing failed: %s", e)
             return None
 
     async def upload(

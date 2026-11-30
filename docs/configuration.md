@@ -51,7 +51,7 @@ an operational diagnostic replacement. Validation does not connect to services.
 | `TIMEZONE` | `UTC` | IANA timezone (e.g. `UTC`, `Europe/Warsaw`, `America/New_York`) |
 | `MODELS_CACHE_DIR` | `./models_cache` | Directory for cached ML models |
 | `MEDIA_DIR` | `./media` | Directory for uploaded files |
-| `MAX_UPLOAD_SIZE_MB` | `50` | Maximum file upload size in megabytes |
+| `MAX_UPLOAD_SIZE_MB` | `10` | Advertised upload limit in MiB. Upload routes enforce 10 MiB per file |
 
 ## Authentication
 
@@ -235,7 +235,7 @@ also attach to provider-egress with gateway priority 1. No DB/Redis host ports;
 API_BIND_HOST/API_HOST_PORT, FRONTEND_BIND_HOST/FRONTEND_HOST_PORT and
 FLOWER_BIND_HOST/FLOWER_HOST_PORT default to loopback. Public frontend build args
 remain separate from private backend runtime settings and COOKIE_SECURE stays
-true. Runtime image/gate/egress/persistence proof is NOT RUN. TLS is A6; role
+true. Runtime image/gate/egress/persistence proof is NOT RUN. See [Security](security.md) for TLS guidance. Role
 health/metrics contracts in Atomic 4, backup/restore A5 and portfolio integration/demo A7.
 
 ## Existing deployment-related fields

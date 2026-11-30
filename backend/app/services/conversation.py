@@ -4,9 +4,11 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundError
+from app.db.models.chat_file import ChatFile
 from app.db.models.conversation import Conversation, Message, ToolCall
 from app.repositories import (
     chat_file_repo,
@@ -395,12 +397,81 @@ class ConversationService:
             success=data.success,
         )
 
-    async def link_files_to_message(self, message_id: UUID, file_ids: list[str]) -> None:
-        await chat_file_repo.link_to_message(
-            self.db,
-            message_id=message_id,
-            file_ids=[UUID(fid) for fid in file_ids],
+    async def lock_owned_conversation(
+        self, conversation_id: UUID, actor_user_id: UUID
+    ) -> Conversation:
+        conversation = await self.db.scalar(
+            select(Conversation)
+            .where(Conversation.id == conversation_id, Conversation.user_id == actor_user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
+        if conversation is None:
+            raise NotFoundError(message="Conversation unavailable")
+        return conversation
+
+    async def link_files_to_message(
+        self, message_id: UUID, file_ids: list[str], *, actor_user_id: UUID
+    ) -> None:
+        try:
+            ids = {UUID(value) for value in file_ids}
+        except (ValueError, TypeError, AttributeError):
+            raise NotFoundError(message="Attachment association unavailable") from None
+        if ids:
+            await chat_file_repo.link_to_message(
+                self.db, message_id=message_id, file_ids=ids, actor_user_id=actor_user_id
+            )
+
+    async def regeneration_target(
+        self, conversation_id: UUID, message_id: UUID, actor_user_id: UUID
+    ) -> Message:
+        await self.lock_owned_conversation(conversation_id, actor_user_id)
+        target = await self.db.scalar(
+            select(Message)
+            .where(Message.conversation_id == conversation_id, Message.role == "user")
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(1)
+        )
+        if target is None or target.id != message_id or len(target.content) > 32000:
+            raise NotFoundError(message="Message unavailable")
+        answered = await self.db.scalar(
+            select(Message.id)
+            .where(
+                Message.conversation_id == conversation_id,
+                Message.role == "assistant",
+                tuple_(Message.created_at, Message.id) > (target.created_at, target.id),
+            )
+            .limit(1)
+        )
+        files = await self.db.execute(
+            select(ChatFile.user_id).where(ChatFile.message_id == target.id).limit(11)
+        )
+        owners = files.scalars().all()
+        if answered is None or len(owners) > 10 or any(owner != actor_user_id for owner in owners):
+            raise NotFoundError(message="Message unavailable")
+        return target
+
+    async def agent_history_prefix(self, message: Message) -> list[dict[str, str]]:
+        rows = await self.db.execute(
+            select(Message.role, Message.content)
+            .where(
+                Message.conversation_id == message.conversation_id,
+                Message.role.in_(("user", "assistant")),
+                tuple_(Message.created_at, Message.id) < (message.created_at, message.id),
+            )
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(32)
+        )
+        history: list[dict[str, str]] = []
+        remaining = 32000
+        for role, content in rows:
+            if history and role == "assistant" and history[-1]["role"] == "assistant":
+                continue
+            if len(content) > remaining:
+                break
+            history.append({"role": role, "content": content})
+            remaining -= len(content)
+        return history[::-1]
 
     async def list_attached_files(self, file_ids: list[str]) -> list[Any]:
         return await chat_file_repo.get_many(self.db, [UUID(fid) for fid in file_ids])

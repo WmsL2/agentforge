@@ -1,6 +1,8 @@
 """Security utilities for JWT authentication."""
 
 import hashlib
+import math
+import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -34,7 +36,12 @@ def create_refresh_token(
     else:
         expire = datetime.now(UTC) + timedelta(minutes=settings.REFRESH_TOKEN_EXPIRE_MINUTES)
 
-    to_encode = {"exp": expire, "sub": str(subject), "type": "refresh"}
+    to_encode = {
+        "exp": expire,
+        "sub": str(subject),
+        "type": "refresh",
+        "jti": secrets.token_urlsafe(32),
+    }
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
@@ -45,9 +52,20 @@ def verify_token(token: str) -> dict[str, Any] | None:
             token,
             settings.SECRET_KEY,
             algorithms=[settings.ALGORITHM],
+            options={"require": ["exp", "sub", "type"]},
         )
+        if (
+            not isinstance(payload["sub"], str)
+            or not payload["sub"]
+            or not isinstance(payload["type"], str)
+            or payload["type"] not in {"access", "refresh", "password_reset", "magic_link"}
+            or isinstance(payload["exp"], bool)
+            or not isinstance(payload["exp"], (int, float))
+            or not math.isfinite(payload["exp"])
+        ):
+            return None
         return payload
-    except jwt.PyJWTError:
+    except (jwt.PyJWTError, TypeError, ValueError, OverflowError):
         return None
 
 

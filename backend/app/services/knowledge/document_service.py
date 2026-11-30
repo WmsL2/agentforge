@@ -233,27 +233,35 @@ class KnowledgeDocumentService:
         return True
 
     async def _parse_bounded(self, *, data: bytes, filename: str, mime_type: str):
-        """Keep timed-out parser threads counted until they really finish."""
-        await _PARSER_SLOTS.acquire()
-        task = asyncio.create_task(
-            asyncio.to_thread(
-                self._parser.parse,
-                data=data,
-                filename=filename,
-                mime_type=mime_type,
-            )
+        return await parse_document_bounded(
+            self._parser, data=data, filename=filename, mime_type=mime_type
         )
-        release_now = True
-        try:
-            return await asyncio.wait_for(asyncio.shield(task), timeout=PARSER_TIMEOUT_SECONDS)
-        except TimeoutError:
-            release_now = False
-            task.add_done_callback(_release_parser_slot)
-            return ParsedDocument("failed", None, "DOCUMENT_PARSE_TIMEOUT", None, {})
-        except asyncio.CancelledError:
-            release_now = False
-            task.add_done_callback(_release_parser_slot)
-            raise
-        finally:
-            if release_now:
-                _PARSER_SLOTS.release()
+
+
+async def parse_document_bounded(
+    parser: KnowledgeDocumentParser, *, data: bytes, filename: str, mime_type: str
+):
+    """Keep timed-out parser threads counted until they really finish."""
+    await _PARSER_SLOTS.acquire()
+    task = asyncio.create_task(
+        asyncio.to_thread(
+            parser.parse,
+            data=data,
+            filename=filename,
+            mime_type=mime_type,
+        )
+    )
+    release_now = True
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), timeout=PARSER_TIMEOUT_SECONDS)
+    except TimeoutError:
+        release_now = False
+        task.add_done_callback(_release_parser_slot)
+        return ParsedDocument("failed", None, "DOCUMENT_PARSE_TIMEOUT", None, {})
+    except asyncio.CancelledError:
+        release_now = False
+        task.add_done_callback(_release_parser_slot)
+        raise
+    finally:
+        if release_now:
+            _PARSER_SLOTS.release()

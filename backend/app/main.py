@@ -19,7 +19,11 @@ from app.composition.tool_platform import open_tool_platform
 from app.core.config import settings
 from app.db.session import close_db
 from app.core.logging import setup_api_logging
-from app.core.middleware import RequestIDMiddleware
+from app.core.middleware import (
+    RequestIDMiddleware,
+    SecurityHeadersMiddleware,
+    UploadBodyLimitMiddleware,
+)
 from app.core.metrics import OperationalMetrics
 from app.clients.redis import RedisClient
 from app.services.tool import ToolRegistry
@@ -187,6 +191,23 @@ Enterprise Agent Workflow Platform
 
     register_exception_handlers(app)
 
+    from fastapi.exceptions import RequestValidationError
+    from fastapi.responses import JSONResponse
+
+    @app.exception_handler(RequestValidationError)
+    async def safe_validation_error(request, exc):
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": [
+                    {"loc": error["loc"], "type": error["type"], "msg": "Invalid input"}
+                    for error in exc.errors()
+                ]
+            },
+        )
+
+    app.add_middleware(UploadBodyLimitMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.CORS_ORIGINS,

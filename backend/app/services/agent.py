@@ -98,58 +98,43 @@ def truncate_title(text: str, limit: int = 50) -> str:
 async def persist_user_turn(
     user: Any,
     user_message: str,
-    file_ids: list[Any],
+    file_ids: list[str],
     requested_conversation_id: str | None,
     current_conversation_id: str | None,
-) -> tuple[str | None, bool, str | None]:
-    """Resolve the conversation, persist the user message, and link any uploaded files.
-
-    Returns ``(conversation_id, was_newly_created, organization_id)``. When
-    ``was_newly_created`` is True the caller should emit a ``conversation_created``
-    WebSocket event. ``organization_id`` is the conversation's owning org (the user's
-    Personal org for new conversations) so usage events can be billed correctly;
-    None when teams are disabled or no org context is available.
-    """
-    newly_created = False
-    organization_id: str | None = None
-    try:
-        async with get_db_context() as db:
-            conv_service = get_conversation_service(db)
-
-            if requested_conversation_id:
-                current_conversation_id = requested_conversation_id
-                conv = await conv_service.get_conversation(
-                    UUID(requested_conversation_id), user_id=user.id
+) -> tuple[str, bool, str, list[dict[str, str]]]:
+    """Return the persisted identity and bounded context after the commit."""
+    selected_id = requested_conversation_id or current_conversation_id
+    async with get_db_context() as db:
+        service = get_conversation_service(db)
+        if selected_id:
+            conversation = await service.lock_owned_conversation(UUID(selected_id), user.id)
+            if not conversation.title and user_message:
+                await service.update_conversation(
+                    conversation.id,
+                    ConversationUpdate(title=truncate_title(user_message)),
+                    user_id=user.id,
                 )
-                if not conv.title and user_message:
-                    await conv_service.update_conversation(
-                        UUID(requested_conversation_id),
-                        ConversationUpdate(title=truncate_title(user_message)),
-                        user_id=user.id,
-                    )
-            elif not current_conversation_id:
-                conversation = await conv_service.create_conversation(
-                    ConversationCreate(
-                        user_id=user.id,
-                        title=truncate_title(user_message),
-                    )
-                )
-                current_conversation_id = str(conversation.id)
-                newly_created = True
-
-            user_msg = await conv_service.add_message(
-                UUID(current_conversation_id),
-                MessageCreate(role="user", content=user_message),
+        else:
+            conversation = await service.create_conversation(
+                ConversationCreate(user_id=user.id, title=truncate_title(user_message))
             )
-            if file_ids:
-                try:
-                    await conv_service.link_files_to_message(user_msg.id, file_ids)
-                except Exception as e:
-                    logger.warning("Failed to link files: %s", e)
-    except Exception as e:
-        logger.warning("Failed to persist conversation: %s", e)
+        message = await service.add_message(
+            conversation.id, MessageCreate(role="user", content=user_message), user_id=user.id
+        )
+        await service.link_files_to_message(message.id, file_ids, actor_user_id=user.id)
+        history = await service.agent_history_prefix(message)
+        return str(conversation.id), selected_id is None, str(message.id), history
 
-    return current_conversation_id, newly_created, organization_id
+
+async def load_regeneration(
+    conversation_id: str, message_id: str, actor_user_id: UUID
+) -> tuple[str, list[dict[str, str]]]:
+    async with get_db_context() as db:
+        service = get_conversation_service(db)
+        target = await service.regeneration_target(
+            UUID(conversation_id), UUID(message_id), actor_user_id
+        )
+        return target.content, await service.agent_history_prefix(target)
 
 
 def normalize_tool_args(args: Any) -> dict[str, Any]:
@@ -167,40 +152,42 @@ async def persist_assistant_turn(
     model_name: str | None,
     collected_tool_calls: list[dict[str, Any]],
     thinking: str | None = None,
-) -> str | None:
+    *,
+    actor_user_id: UUID,
+    regeneration_message_id: str | None = None,
+) -> str:
     """Persist the assistant message and any tool calls. Returns the saved message id."""
-    try:
-        async with get_db_context() as db:
-            conv_service = get_conversation_service(db)
-            assistant_msg = await conv_service.add_message(
-                UUID(conversation_id),
-                MessageCreate(
-                    role="assistant", content=output, thinking=thinking, model_name=model_name
+    async with get_db_context() as db:
+        service = get_conversation_service(db)
+        target_id = UUID(conversation_id)
+        if regeneration_message_id is None:
+            await service.lock_owned_conversation(target_id, actor_user_id)
+        else:
+            await service.regeneration_target(
+                target_id, UUID(regeneration_message_id), actor_user_id
+            )
+        message = await service.add_message(
+            target_id,
+            MessageCreate(
+                role="assistant", content=output, thinking=thinking, model_name=model_name
+            ),
+            user_id=actor_user_id,
+        )
+        for call in collected_tool_calls:
+            stored = await service.start_tool_call(
+                message.id,
+                ToolCallCreate(
+                    tool_call_id=call["tool_call_id"],
+                    tool_name=call["tool_name"],
+                    args=normalize_tool_args(call.get("args")),
+                    started_at=datetime.now(UTC),
                 ),
             )
-            for tc in collected_tool_calls:
-                try:
-                    tc_obj = await conv_service.start_tool_call(
-                        assistant_msg.id,
-                        ToolCallCreate(
-                            tool_call_id=tc["tool_call_id"],
-                            tool_name=tc["tool_name"],
-                            args=normalize_tool_args(tc.get("args")),
-                            started_at=datetime.now(UTC),
-                        ),
-                    )
-                    if tc.get("result"):
-                        await conv_service.complete_tool_call(
-                            tc_obj.id,
-                            ToolCallComplete(
-                                result=tc["result"],
-                                completed_at=datetime.now(UTC),
-                                success=True,
-                            ),
-                        )
-                except Exception as e:
-                    logger.warning("Failed to persist tool call: %s", e)
-            return str(assistant_msg.id)
-    except Exception as e:
-        logger.warning("Failed to persist assistant response: %s", e)
-        return None
+            if call.get("result"):
+                await service.complete_tool_call(
+                    stored.id,
+                    ToolCallComplete(
+                        result=call["result"], completed_at=datetime.now(UTC), success=True
+                    ),
+                )
+        return str(message.id)

@@ -123,6 +123,7 @@ export type WSEventType =
   | "error"
   | "conversation_created"
   | "message_saved"
+  | "user_message_saved"
   | "tool_approval_required"
   | "ask_user"
   | "todo_event"
