@@ -1,5 +1,7 @@
 """File upload service."""
 
+import asyncio
+import logging
 from typing import Any
 from unicodedata import category
 
@@ -14,6 +16,8 @@ from app.services.file_storage import (
     classify_file,
     get_file_storage,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class FileUploadService:
@@ -120,15 +124,28 @@ class FileUploadService:
         storage = get_file_storage()
         storage_path = await storage.save(str(user_id), filename, file_data)
 
-        return await self.create_chat_file(
-            user_id=user_id,
-            filename=filename,
-            mime_type=content_type or "application/octet-stream",
-            size=len(file_data),
-            storage_path=storage_path,
-            file_type=file_type,
-            parsed_content=parsed_content,
-        )
+        try:
+            return await self.create_chat_file(
+                user_id=user_id,
+                filename=filename,
+                mime_type=content_type or "application/octet-stream",
+                size=len(file_data),
+                storage_path=storage_path,
+                file_type=file_type,
+                parsed_content=parsed_content,
+            )
+        except (Exception, asyncio.CancelledError):
+            # Metadata creation only flushes. The caller owns any subsequent commit.
+            try:
+                await self.db.rollback()
+            except (Exception, asyncio.CancelledError):
+                logger.error("CHAT_UPLOAD_ROLLBACK_FAILED_FILE_RETAINED")
+            else:
+                try:
+                    await storage.delete(storage_path)
+                except (Exception, asyncio.CancelledError):
+                    logger.error("CHAT_UPLOAD_COMPENSATION_FAILED")
+            raise
 
     def get_file_path(self, storage_path: str) -> str | None:
         """Resolve a storage path to an absolute filesystem path."""

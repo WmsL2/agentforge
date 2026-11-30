@@ -514,3 +514,87 @@ Final Git identity matches the initial baseline. Staging is empty. git diff
 ```
 
 Await ChatGPT Review Fix 1 Report Review.
+
+
+## Review Fix 2 — RF-05 Chat Upload Compensation
+
+The initial working tree and staging area were clean on
+review/v013-atomic6-security-hardening. HEAD was
+eeb8281bf3bf156e089317dab6965f51fea40c4d, main was
+af1bcd9d50c168dadd84d10ab690de15b5f19b08, and peeled v0.12.0 was
+6e4cca6bc188d829bc09431080b08ad86e37f3fb.
+
+Source review confirmed that FileUploadService saved the physical file before
+creating metadata. The repository adds the row and flushes inside the request
+transaction, and the shared request dependency owns commit. A synthetic
+pre-fix test confirmed the file still existed after the injected metadata
+exception. It used LocalFileStorage in pytest temporary storage. The result
+was one failure, 29 deselected, zero skips and 54 Pydantic warnings. The
+repository and rollback controls in the test are synthetic.
+
+The service now protects only the metadata creation step after an exclusive
+save. A metadata exception or task cancellation triggers an explicit rollback.
+Deletion is attempted only when rollback returns successfully and targets
+only the new storage key. A failed or interrupted rollback retains the new
+file. Failed or interrupted cleanup emits a fixed diagnostic and the original
+error or cancellation propagates. Service-owned commits are absent. If the
+outer commit fails after metadata creation returned, the file remains even
+if the request dependency calls rollback. A flush does not establish whether
+a later commit succeeded, and a lost acknowledgement makes the outcome
+uncertain. The change does not make PostgreSQL and filesystem writes atomic.
+
+The focused tests use real temporary files and inject metadata, rollback,
+delete and outer commit failures. The commit case executes the existing
+get_db_context lifecycle with a synthetic session. A held metadata coroutine
+also receives actual task cancellation, with both a successful and an
+interrupted rollback injected. No PostgreSQL transaction was executed.
+
+### Local verification commands
+
+```powershell
+python .cache/atomic4-offline/run.py pytest tests/core/test_atomic6_security.py -k chat_upload_compensation_removes_only_new_file -q --tb=short
+python .cache/atomic4-offline/run.py pytest tests/core/test_atomic6_security.py -k chat_upload_compensation -q --tb=short
+python .cache/atomic4-offline/run.py pytest tests/test_agents.py tests/test_security.py tests/test_services_conversation.py tests/test_conversation_message_ownership.py tests/api/test_conversation_authorization.py tests/api/test_auth.py tests/core/test_atomic6_security.py tests/core/test_deployment_contract.py tests/core/test_operational_observability.py tests/knowledge/test_document_service.py -q --tb=short
+python .cache/atomic4-offline/run.py pytest tests/api tests/core tests/worker tests/workflow tests/knowledge tests/agent_runtime tests/composition tests/integrations tests/tool tests/schemas tests/workspace tests/test_core.py tests/test_version.py tests/test_security.py tests/test_agents.py tests/test_services_conversation.py tests/test_conversation_message_ownership.py -q --tb=short
+python .cache/atomic4-offline/run.py ruff.exe check app tests cli
+python .cache/atomic4-offline/run.py ruff.exe format --check app tests cli
+python .cache/atomic4-offline/run.py ty.exe check
+git diff --check
+```
+
+The first command is the pre-fix reproduction. The remaining backend runs
+use the established isolated launcher with AGENTFORGE_ENV_FILE=none and
+synthetic settings.
+
+
+| Check | Actual result | Exit code |
+| --- | --- | --- |
+| RF-05 selection | 7 passed, 29 deselected, 54 warnings in 0.30s | 0 |
+| Atomic 6 focused | 235 passed, 54 warnings in 30.55s | 0 |
+| Atomic 6 broad | 1475 passed, 150 warnings in 53.22s | 0 |
+| Ruff | All checks passed! | 0 |
+| Ruff format | 515 files already formatted | 0 |
+| ty | Found 2 diagnostics | 0 |
+
+All three corrected pytest runs had zero failures and skips. The RF-05
+name filter deselected 29 tests. The two ty diagnostics are the same existing
+Workflow diagnostics. The Review Fix 1 frontend result of 1,045 passing
+Vitest tests is historical evidence. The frontend suite was NOT RUN for RF-05.
+
+The final branch, HEAD, local main and peeled tag match the initial baseline.
+Staging is empty and git diff --check exited 0. The four changed paths are
+the exact git status --short output below.
+
+```text
+ M backend/app/services/file_upload.py
+ M backend/tests/core/test_atomic6_security.py
+ M docs/security.md
+ M docs/v0.13/atomic6-security-hardening.md
+```
+
+Real PostgreSQL rollback, historical orphan recovery, other real services,
+Docker, WSL, connected browser, and release or deployment checks were NOT RUN.
+No historical media was accessed or repaired. No Git write, PR operation,
+dependency installation or Atomic 7 work was performed.
+
+Await ChatGPT Review Fix 2 Report Review.

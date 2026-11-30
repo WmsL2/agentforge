@@ -59,6 +59,15 @@ unsafe path components and aliases, checks regular files, and creates files excl
 Operating-system races involving hostile access to storage require deployment isolation.
 Knowledge downloads retain their existing policy and preview-only reconciliation.
 
+The request transaction owns the chat upload commit. When metadata creation
+fails after an exclusive file save, including cancellation, the upload service
+attempts rollback and deletes only the newly saved file after rollback returns
+successfully. A failed or interrupted rollback keeps that file. Cleanup
+failures use fixed diagnostics and the original error or cancellation propagates.
+After metadata creation returns, the file stays if the outer commit fails or
+its acknowledgement is lost. A successful flush leaves the commit outcome
+unresolved. PostgreSQL and filesystem writes have separate transaction boundaries.
+
 Upload routes accept at most 10 MiB of file data and 10 MiB plus 256 KiB of HTTP body.
 The body guard checks declared size and counts actual bytes before multipart parsing.
 A bounded multipart upload contains one file and zero extra fields at ingress.

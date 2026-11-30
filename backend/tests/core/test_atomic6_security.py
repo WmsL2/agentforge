@@ -1,5 +1,6 @@
 """Synthetic security boundary regressions, without external services."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, Mock
@@ -242,3 +243,159 @@ async def test_upload_rejects_unsupported_mime_without_echo(monkeypatch):
             user_id=uuid4(), file_data=b"hello", filename="readme.txt", content_type="private-input"
         )
     storage_factory.assert_not_called()
+
+
+@pytest.fixture
+def chat_upload_case(tmp_path, monkeypatch):
+    from app.services.file_upload import FileUploadService
+
+    storage = LocalFileStorage(tmp_path)
+    db = AsyncMock()
+    repository = AsyncMock()
+    service = FileUploadService(db)
+    monkeypatch.setattr("app.services.file_upload.get_file_storage", lambda: storage)
+    monkeypatch.setattr(service, "create_chat_file", repository)
+    return service, db, repository, storage
+
+
+async def _upload_synthetic_chat_file(service):
+    return await service.upload(
+        user_id=uuid4(),
+        file_data=b"synthetic-content",
+        filename="synthetic-private-name.txt",
+        content_type="text/plain",
+    )
+
+
+@pytest.mark.anyio
+async def test_chat_upload_compensation_removes_only_new_file(chat_upload_case):
+    service, db, repository, storage = chat_upload_case
+    retained = await storage.save(str(uuid4()), "existing.txt", b"existing")
+    original = RuntimeError("synthetic metadata failure")
+
+    async def fail_create(**metadata):
+        assert await storage.load(metadata["storage_path"]) == b"synthetic-content"
+        raise original
+
+    async def rollback():
+        key = repository.await_args.kwargs["storage_path"]
+        assert await storage.load(key) == b"synthetic-content"
+
+    repository.side_effect = fail_create
+    db.rollback.side_effect = rollback
+    with pytest.raises(RuntimeError) as error:
+        await _upload_synthetic_chat_file(service)
+    assert error.value is original
+    key = repository.await_args.kwargs["storage_path"]
+    assert storage.get_full_path(key) is None
+    assert await storage.load(retained) == b"existing"
+    db.rollback.assert_awaited_once_with()
+    db.commit.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_chat_upload_compensation_success_leaves_transaction_to_caller(chat_upload_case):
+    service, db, repository, storage = chat_upload_case
+    assert await _upload_synthetic_chat_file(service) is repository.return_value
+    key = repository.await_args.kwargs["storage_path"]
+    assert await storage.load(key) == b"synthetic-content"
+    db.commit.assert_not_awaited()
+    db.rollback.assert_not_awaited()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failed_step", ["rollback", "delete"])
+async def test_chat_upload_compensation_cleanup_failure_is_safe(
+    chat_upload_case, monkeypatch, caplog, failed_step
+):
+    service, db, repository, storage = chat_upload_case
+    original = RuntimeError("synthetic-private-name.txt synthetic-content")
+    repository.side_effect = original
+    cleanup_error = OSError(f"synthetic-credential {storage.base_dir}")
+    delete = AsyncMock(side_effect=cleanup_error)
+    monkeypatch.setattr(storage, "delete", delete)
+    if failed_step == "rollback":
+        db.rollback.side_effect = cleanup_error
+
+    with pytest.raises(RuntimeError) as error:
+        await _upload_synthetic_chat_file(service)
+
+    assert error.value is original
+    key = repository.await_args.kwargs["storage_path"]
+    assert await storage.load(key) == b"synthetic-content"
+    db.rollback.assert_awaited_once_with()
+    db.commit.assert_not_awaited()
+    if failed_step == "rollback":
+        delete.assert_not_awaited()
+        diagnostic = "CHAT_UPLOAD_ROLLBACK_FAILED_FILE_RETAINED"
+    else:
+        delete.assert_awaited_once_with(key)
+        diagnostic = "CHAT_UPLOAD_COMPENSATION_FAILED"
+    assert caplog.messages == [diagnostic]
+    for secret in (
+        "synthetic-private-name",
+        "synthetic-content",
+        "synthetic-credential",
+        str(storage.base_dir),
+    ):
+        assert secret not in caplog.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("rollback_interrupted", [False, True])
+async def test_chat_upload_compensation_preserves_cancellation(
+    chat_upload_case, rollback_interrupted
+):
+    service, db, repository, storage = chat_upload_case
+    entered = asyncio.Event()
+
+    async def create(**_metadata):
+        entered.set()
+        await asyncio.Event().wait()
+
+    repository.side_effect = create
+    if rollback_interrupted:
+        db.rollback.side_effect = asyncio.CancelledError("synthetic rollback interruption")
+    async with asyncio.timeout(5):
+        task = asyncio.create_task(_upload_synthetic_chat_file(service))
+        try:
+            await entered.wait()
+            task.cancel("synthetic metadata cancellation")
+            with pytest.raises(asyncio.CancelledError, match="synthetic metadata cancellation"):
+                await task
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    key = repository.await_args.kwargs["storage_path"]
+    assert task.cancelled()
+    assert (storage.get_full_path(key) is not None) == rollback_interrupted
+    db.rollback.assert_awaited_once_with()
+    db.commit.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_chat_upload_compensation_keeps_file_on_outer_commit_failure(
+    chat_upload_case, monkeypatch
+):
+    from app.db.session import get_db_context
+
+    service, db, repository, storage = chat_upload_case
+    factory = Mock()
+    factory.return_value.__aenter__ = AsyncMock(return_value=db)
+    factory.return_value.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr("app.db.session.async_session_maker", factory)
+    outer_error = RuntimeError("synthetic lost commit acknowledgement")
+    db.commit.side_effect = outer_error
+    with pytest.raises(RuntimeError) as error:
+        async with get_db_context() as session:
+            assert service.db is session
+            assert await _upload_synthetic_chat_file(service) is repository.return_value
+            db.commit.assert_not_awaited()
+            db.rollback.assert_not_awaited()
+    assert error.value is outer_error
+    key = repository.await_args.kwargs["storage_path"]
+    assert await storage.load(key) == b"synthetic-content"
+    db.commit.assert_awaited_once_with()
+    db.rollback.assert_awaited_once_with()
