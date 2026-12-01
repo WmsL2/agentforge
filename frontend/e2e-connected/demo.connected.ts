@@ -1,4 +1,5 @@
-import { expect, test, type APIResponse, type Browser, type Page, type Response } from "@playwright/test";
+import { expect, test, type APIResponse, type Browser, type Page, type Request, type Response } from "@playwright/test";
+import { writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -27,29 +28,131 @@ async function json<T>(response: Response | APIResponse, status: number): Promis
   return (await response.json()) as T;
 }
 
-async function login(browser: Browser, role: string): Promise<Page> {
+type AuthPhase = "NAVIGATION" | "CLIENT_INITIALIZED" | "FORM_READY" | "SUBMIT_ACTION"
+  | "POST_REQUEST" | "LOGIN_RESPONSE" | "REQUEST_FAILED" | "IDENTITY_VERIFIED"
+  | "CHAT_NAVIGATION" | "HTTPONLY_COOKIE" | "ME_RESPONSE" | "AUTHENTICATED_ME" | "FAILED";
+type AuthRecord = {
+  account: "OWNER" | "ADMIN" | "MEMBER"; phase: AuthPhase; elapsed_ms: number;
+  status?: number; category?: string; stage?: AuthPhase;
+};
+type AuthUser = Identifier & { email: string; role: string };
+const authentication: AuthRecord[] = [];
+let evidenceWriteFailed = false;
+
+function authFailure(error: unknown): string {
+  const message = error instanceof Error ? error.message : "";
+  const patterns: [string, RegExp][] = [
+    ["PAGE_CLOSED", /Target page, context or browser has been closed|Browser (?:has been closed|closed)/],
+    ["WAIT_RESPONSE_TIMEOUT", /page\.waitForResponse: Timeout \d+ms exceeded/],
+    ["LOCATOR_ACTION_TIMEOUT", /locator\.[a-zA-Z]+: Timeout \d+ms exceeded/],
+    ["LOCATOR_ACTION", /locator\.(?:click|fill|check|press):/],
+    ["ASSERTION_FAILURE", /\bexpect(?:\(|\.)/],
+    ["TEST_TIMEOUT", /Test timeout of \d+ms exceeded|Timeout \d+ms exceeded/],
+  ];
+  return patterns.find(([, pattern]) => pattern.test(message))?.[0] ?? "UNCLASSIFIED";
+}
+
+function settled<T>(promise: Promise<T>): Promise<PromiseSettledResult<T>> {
+  // Attach rejection handling immediately, including before navigation/click can fail.
+  return promise.then(
+    (value) => ({ status: "fulfilled" as const, value }),
+    (reason: unknown) => ({ status: "rejected" as const, reason }),
+  );
+}
+
+async function login(browser: Browser, role: "owner" | "admin" | "member"): Promise<Page> {
+  const account = role.toUpperCase() as AuthRecord["account"];
+  const started = Date.now();
+  let stage: AuthPhase = "NAVIGATION";
+  const record = (phase: AuthPhase, details: Pick<AuthRecord, "status" | "category" | "stage"> = {}) => {
+    if (authentication.length >= 96) { evidenceWriteFailed = true; return; }
+    authentication.push({ account, phase, elapsed_ms: Math.min(310_000, Math.max(0, Date.now() - started)), ...details });
+    try {
+      writeFileSync(join(process.env.ATOMIC7_DEMO_DIR!, "authentication.json"), JSON.stringify({ version: 1, records: authentication }));
+    } catch { evidenceWriteFailed = true; }
+  };
   const context = await browser.newContext({ baseURL, locale: "en-US", acceptDownloads: true });
   const page = await context.newPage();
-  const navigation = await page.goto("/login", { waitUntil: "domcontentloaded" });
-  expect(navigation, "Login navigation must return a document response").not.toBeNull();
-  expect(navigation!.status(), "Login page HTTP status").toBe(200);
-  const destination = new URL(page.url());
-  expect(destination.origin).toBe(baseURL);
-  expect(destination.pathname).toBe("/login");
-  await expect(page.locator("h1")).toHaveText("Sign in to your workspace.");
-  await expect(page.getByLabel(/email/i)).toBeVisible();
-  await expect(page.getByLabel(/password/i)).toBeVisible();
-  await expect(page.getByRole("button", { name: /sign in|log in|login/i })).toBeEnabled();
-  await page.getByLabel(/email/i).fill(`atomic7-${role}@example.com`);
-  await page.getByLabel(/password/i).fill("Atomic7Synthetic!72");
-  const loginResponse = page.waitForResponse((res) =>
-    new URL(res.url()).pathname === "/api/auth/login" && res.request().method() === "POST",
-  );
-  await page.getByRole("button", { name: /sign in|log in|login/i }).click();
-  expect((await loginResponse).ok()).toBe(true);
-  await expect(page).toHaveURL(/\/dashboard(?:[/?#]|$)/i);
-  expect((await context.cookies()).some((cookie) => cookie.name === "access_token" && cookie.httpOnly)).toBe(true);
-  return page;
+  let posts = 0;
+  const isLogin = (request: Request) => request.url() === `${baseURL}/api/auth/login` && request.method() === "POST";
+  const onRequest = (request: Request) => {
+    if (isLogin(request)) { posts++; record("POST_REQUEST"); }
+  };
+  const onRequestFailed = (request: Request) => {
+    if (!isLogin(request)) return;
+    const error = request.failure()?.errorText ?? "";
+    const category = ["ERR_CONNECTION_REFUSED", "ERR_CONNECTION_RESET", "ERR_ABORTED", "ERR_FAILED"]
+      .find((name) => error === `net::${name}`) ?? "UNCLASSIFIED";
+    record("REQUEST_FAILED", { category });
+  };
+  try {
+    const initialization = settled(page.waitForResponse((res) =>
+      res.url() === `${baseURL}/api/auth/me` && res.request().method() === "GET", { timeout: 12_000 },
+    ));
+    const navigation = await page.goto("/login", { waitUntil: "domcontentloaded" });
+    expect(navigation, "Login navigation must return a document response").not.toBeNull();
+    expect(navigation!.status(), "Login page HTTP status").toBe(200);
+    const destination = new URL(page.url());
+    expect(destination.origin).toBe(baseURL);
+    expect(destination.pathname).toBe("/login");
+    record("NAVIGATION");
+    stage = "CLIENT_INITIALIZED";
+    const initial = await initialization;
+    if (initial.status === "rejected") throw initial.reason;
+    expect(initial.value.status(), "Fresh-context authentication probe").toBe(401);
+    record("CLIENT_INITIALIZED", { status: initial.value.status() });
+    stage = "FORM_READY";
+    await expect(page.locator("h1")).toHaveText("Sign in to your workspace.");
+    await expect(page.getByLabel(/email/i)).toBeVisible();
+    await expect(page.getByLabel(/password/i)).toBeVisible();
+    const submit = page.getByRole("button", { name: /sign in|log in|login/i });
+    await expect(submit).toBeEnabled();
+    record("FORM_READY");
+    await page.getByLabel(/email/i).fill(`atomic7-${role}@example.com`);
+    await page.getByLabel(/password/i).fill("Atomic7Synthetic!72");
+    page.on("request", onRequest);
+    page.on("requestfailed", onRequestFailed);
+    stage = "SUBMIT_ACTION";
+    const loginResponse = settled(page.waitForResponse((res) =>
+      res.url() === `${baseURL}/api/auth/login` && res.request().method() === "POST", { timeout: 12_000 },
+    ).then((res) => { record("LOGIN_RESPONSE", { status: res.status() }); return res; }));
+    const click = settled(submit.click().then(() => record("SUBMIT_ACTION")));
+    const [clicked, received] = await Promise.all([click, loginResponse]);
+    if (clicked.status === "rejected") throw clicked.reason;
+    stage = "LOGIN_RESPONSE";
+    if (received.status === "rejected") throw received.reason;
+    expect(posts, "Exactly one real login POST").toBe(1);
+    stage = "IDENTITY_VERIFIED";
+    const signedIn = await json<{ user: AuthUser }>(received.value, 200);
+    expect(signedIn.user.email === `atomic7-${role}@example.com` && signedIn.user.role === "user",
+      "Expected ordinary synthetic account").toBe(true);
+    expect(typeof signedIn.user.id === "string" && signedIn.user.id.length > 0,
+      "Expected user identifier").toBe(true);
+    record("IDENTITY_VERIFIED");
+    stage = "CHAT_NAVIGATION";
+    await expect(page).toHaveURL(`${baseURL}/chat`);
+    record("CHAT_NAVIGATION");
+    stage = "HTTPONLY_COOKIE";
+    expect((await context.cookies(baseURL)).some((cookie) => cookie.name === "access_token" && cookie.httpOnly)).toBe(true);
+    record("HTTPONLY_COOKIE");
+    stage = "AUTHENTICATED_ME";
+    const me = await page.request.get("/api/auth/me", { timeout: 12_000, maxRedirects: 0 });
+    record("ME_RESPONSE", { status: me.status() });
+    expect(me.url()).toBe(`${baseURL}/api/auth/me`);
+    const identity = await json<AuthUser>(me, 200);
+    expect(identity.id === signedIn.user.id && identity.email === `atomic7-${role}@example.com`
+      && identity.role === "user", "Authenticated identity matches login").toBe(true);
+    record("AUTHENTICATED_ME", { status: me.status() });
+    expect(evidenceWriteFailed, "Authentication evidence persisted").toBe(false);
+    return page;
+  } catch (error) {
+    record("FAILED", { stage, category: authFailure(error) });
+    await context.close().catch(() => {});
+    throw error;
+  } finally {
+    page.off("request", onRequest);
+    page.off("requestfailed", onRequestFailed);
+  }
 }
 
 let owner: Page;

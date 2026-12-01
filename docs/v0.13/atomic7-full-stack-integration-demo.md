@@ -879,3 +879,271 @@ remains UNCONFIRMED and connected CI resolution remains PENDING. Neither Final
 Source Review PASS nor Atomic 7 COMPLETE is declared.
 
 Await ChatGPT Review Fix 4 Report Review.
+
+## Review Fix 5 — CI #215 Authentication Contract and Login Synchronization
+
+### Baseline and verified CI evidence
+
+Initial branch review/v013-atomic7-full-stack-integration-demo was clean with
+empty staging. HEAD was f0c510bc9d48ac79bf61315b0418c8dfcdb4691d, tree
+481451a39d512e2753861daf0a131fd7f61f3b25, main
+b2b4f369009a779725cbe17ee83e64d14d6b5163, and peeled v0.12.0
+6e4cca6bc188d829bc09431080b08ad86e37f3fb. RF-07 source and Linux login-page
+readiness correction were accepted before this task.
+
+The maintainer supplied verified CI #215 results: IPv4/IPv6 frontend preflight,
+database/Redis isolation, migrations, migration head/accounts, Provider,
+FastAPI and Next.js proxy passed. The first login-page probe was UNAVAILABLE;
+a subsequent probe returned READY, HTTP 200. Worker registration passed and
+the installed Node CLI collected exactly three scenarios with zero runner
+errors. The previous 307 readiness failure is resolved in actual Linux CI.
+This does not independently prove the original historical internal redirect
+mechanism followed every Windows-observed branch on Linux.
+
+Chromium failed about 13.77 seconds into execution. The supplied diagnostic was
+UNCLASSIFIED, demo.connected.ts line 45, where page.waitForResponse starts.
+JUnit was tests=3, failures=0, errors=1, skipped=2: Knowledge ERROR, later serial
+scenarios SKIP. Independent persisted scenario verification was NOT RUN. The
+exact login exception and its cause remain UNCONFIRMED. An absent successful
+response is not evidence that no request was sent.
+
+[CI #215](https://github.com/WmsL2/agentforge/actions/runs/46601896552)
+[Connected job](https://github.com/WmsL2/agentforge/actions/runs/46601896552/job/142484959106)
+
+### RF-08: ordinary platform users
+
+Source inspection confirmed evidence.py seeds the three synthetic accounts
+without explicit platform roles. The User model defaults role to user and
+is_app_admin to false. useAuth routes isAppAdmin(user) users to /dashboard and
+ordinary users to /chat; isAppAdmin tests role === "admin". Workspace OWNER,
+ADMIN and MEMBER are separate authorization roles. The old helper's /dashboard
+expectation was therefore a confirmed test contract defect. It was not proven
+to explain the earlier waitForResponse failure.
+
+The corrected helper retains one real UI form submission and requires exactly
+one observed same-origin POST /api/auth/login, HTTP 200, expected synthetic email,
+ordinary role user and a nonempty identifier. It then requires the exact
+http://localhost:18701/chat URL, a same-origin HttpOnly access_token cookie,
+and actual same-origin /api/auth/me returning 200 with the same id/email/role.
+The identity GET disables redirects and has a 12-second timeout. Identity
+assertions compare booleans rather than putting response objects or tokens
+into assertion diffs. Accounts are not elevated and production auth is unchanged.
+
+### RF-09: initialization, observation and diagnostics
+
+LoginForm uses useAuth, whose client effect invokes auth-store checkAuth.
+The store performs a coordinated /api/auth/me probe. API Client and the auth
+transition coordinator serialize cookie writers and reject stale transitions.
+The real Next.js GET /api/auth/me returns 401 without either auth cookie and
+does not need a backend for that branch. The login proxy forwards real form
+credentials to the configured backend and obtains the resulting identity.
+
+The helper registers an exact same-origin GET /api/auth/me response observer
+before navigation, preserving navigation/200/origin/path and visible form
+assertions. A fresh-context 401 is required before submitting. Observing this
+effect-driven probe establishes a relevant client initialization event; it does
+not prove all application hydration has completed or identify CI #215's cause.
+The probe and POST response waits are bounded at 12 seconds. Rejections are
+handled immediately, including when navigation fails before awaiting the probe.
+
+The exact same-origin POST observer is registered before clicking. Click and
+response are settled and awaited together, so neither rejection is abandoned.
+Request and requestfailed listeners distinguish the actual request event from
+click completion and response receipt. There is no login retry, arbitrary sleep,
+token injection, direct API login, force-click, DOM removal or CSS bypass.
+
+Each completed phase writes a bounded snapshot to authentication.json inside
+ATOMIC7_DEMO_DIR. Fixed account labels OWNER/ADMIN/MEMBER accompany fixed phase
+names, bounded elapsed milliseconds and optional numeric HTTP status or fixed
+error category. Failure records identify the actual in-progress stage. A click,
+POST event, response and verified authentication are separate records. Failed
+contexts close and observers detach; early observer rejections are consumed.
+
+The Python harness reads this file before processing runner/JUnit evidence,
+including on nonzero browser exit and timeout, so phases reach CI logs despite
+child stdout/stderr suppression. Parsing reads at most 32,769 bytes, rejects
+files over 32 KiB or 96 records, validates the entire snapshot before emitting
+anything, and rejects unknown fields/accounts/phases/categories, booleans or
+strings as statuses, out-of-range durations/statuses and malformed data. Missing
+or invalid evidence emits only a fixed outcome. No raw URL, query, credentials,
+cookie/token, request/response body, exception/stack, console or storage content
+is emitted by the diagnostic path.
+
+Complete evidence requires all phases for all three accounts and the expected
+numeric response statuses; it supplements, never replaces, real assertions,
+strict JUnit, Provider or independent persistence gates. Nonzero Chromium exit
+remains failed even with valid evidence. Known waitForResponse timeout, locator
+action/timeout, assertion, test timeout and page-closure signatures are
+classified; unknown errors remain UNCLASSIFIED. Existing navigation categories
+and allowlisted source locations are retained.
+
+### Actual offline regression evidence
+
+A Node VM seam executes the actual transpiled login helper with UI/transport
+seams and no browser/backend. Before the fix, the ordinary-user success case
+failed (1 failed, 118 deselected, 54 warnings). Afterward it covers the success
+path plus platform-admin payloads, wrong identities, foreign destinations,
+missing cookies, wrong /me identity, unexpected initial status, click failure
+and response timeout. Node exits normally on failure paths, including cases
+where an observer rejects early. These are execution seams, not actual
+authentication or connected E2E proof. Parser, classification and nonzero-child
+tests exercise the actual Python implementation rather than string checks alone.
+
+Final commands use the established synthetic no-dotenv launcher. Test selections
+are identical to RF4; only the dedicated pytest temporary directories differ:
+
+```powershell
+python .cache/atomic4-offline/run.py pytest tests/core/test_atomic7_demo_provider.py -q --tb=short --basetemp=D:/agent_project/agentforge/.cache/atomic4-offline/rf5-provider-final-temp
+python .cache/atomic4-offline/run.py pytest tests/core/test_atomic7_demo_provider.py tests/test_agents.py tests/test_security.py tests/test_services_conversation.py tests/test_conversation_message_ownership.py tests/api/test_conversation_authorization.py tests/api/test_auth.py tests/core/test_atomic6_security.py tests/core/test_deployment_contract.py tests/core/test_operational_observability.py tests/knowledge/test_document_service.py -q --tb=short --basetemp=D:/agent_project/agentforge/.cache/atomic4-offline/rf5-focus-temp
+python .cache/atomic4-offline/run.py pytest tests/api tests/core tests/worker tests/workflow tests/knowledge tests/agent_runtime tests/composition tests/integrations tests/tool tests/schemas tests/workspace tests/test_core.py tests/test_version.py tests/test_security.py tests/test_agents.py tests/test_services_conversation.py tests/test_conversation_message_ownership.py -q --tb=short --basetemp=D:/agent_project/agentforge/.cache/atomic4-offline/rf5-broad-temp
+python .cache/atomic4-offline/run.py frontend type-check
+python .cache/atomic4-offline/run.py frontend lint
+python .cache/atomic4-offline/run.py frontend test:run
+python .cache/atomic4-offline/run.py frontend test:e2e e2e/auth.spec.ts e2e/home.spec.ts e2e/workflow-execution.spec.ts e2e/knowledge-management.spec.ts e2e/workflow-knowledge.spec.ts --project=chromium --list
+python .cache/atomic4-offline/run.py ruff.exe check app tests cli
+python .cache/atomic4-offline/run.py ruff.exe format --check app tests cli
+python .cache/atomic4-offline/run.py ty.exe check
+backend/.venv/Scripts/ruff.exe check scripts/atomic7
+backend/.venv/Scripts/ruff.exe format --check scripts/atomic7
+git diff --check
+```
+
+Actual connected collection used the installed Node CLI under the synthetic
+environment in an owned temporary directory, then passed runner_report's exact
+identity gate and removed its directory:
+
+```text
+node node_modules/playwright/cli.js test --config=playwright.connected.config.ts --list
+```
+
+| Check | Actual result | Exit |
+| --- | --- | --- |
+| Atomic 7 focused | 119 passed, 54 warnings | 0 |
+| Exact backend focused selection | 354 passed, 54 warnings | 0 |
+| Exact backend broad selection | 1594 passed, 150 warnings | 0 |
+| Connected collection | 3 exact scenarios, zero runner errors | 0 |
+| Existing collection | 42 tests in 6 files | 0 |
+| Frontend type-check | No diagnostics | 0 |
+| Frontend lint | 0 errors, 13 warnings | 0 |
+| Full Vitest | 42 files, 1045 tests passed | 0 |
+| Ruff app/tests/cli and scripts/atomic7 | All checks passed | 0 |
+| Ruff format app/tests/cli | 517 files already formatted | 0 |
+| Ruff format scripts/atomic7 | 2 files already formatted | 0 |
+| ty | 2 existing Workflow diagnostics | 0 |
+| Python syntax | Scripts and changed test parsed | 0 |
+| git diff --check | No whitespace errors | 0 |
+
+Final pytest/Vitest selections have zero failures/errors/skips. Existing
+Pydantic deprecation warnings, 13 ESLint warnings, the Vite CJS/component/query
+diagnostics and two Workflow ty warnings remain. No production code changed.
+The scenario suffix beginning at let owner: Page, including all existing
+business tests, hooks and responseFor, was byte-compared with HEAD and is
+unchanged. The Node launcher, localhost origin/preflight, HTML readiness,
+three scenario identities, five persistence groups, Provider counters,
+zero retries and 18-job workflow are retained.
+
+### Optional frontend/browser diagnosis and closeout
+
+The narrowly authorized Windows frontend/browser diagnostic executed the actual
+transpiled login helper with real installed Playwright/Chromium and real
+production frontend routes, without a backend or fabricated HTTP responses.
+The test-registration callbacks were disabled only in the disposable diagnostic
+loader so it could invoke login alone, not run or count business scenarios.
+
+Each attempt exported committed frontend source from the exact HEAD, overlaid
+only the authorized scenario changes, used a fresh .next cache and independently
+copied installed dependencies (final copy: 45,845 files, 682,234,618 bytes, zero
+reparse entries). Synthetic settings, owned home/profile/cache directories,
+NEXT_TELEMETRY_DISABLED=1, reserved non-listening backend/Provider ports and
+loopback network restrictions were retained. Node was v22.13.0, Bun 1.3.14,
+Next.js 15.5.23 and next-intl 3.26.5. Playwright was 1.62.1; Chromium product-version
+metadata was 151.0.7922.34. The installed executable was reused read-only;
+no browser or dependency installation occurred. Browser request
+routing allowed only the frontend origin, background networking was disabled,
+and no external browser requests were observed. The Node guard recorded two
+blocked operations, including the unavailable backend connection.
+
+The initial diagnostic stopped before browser launch because the synthetic
+LOCALAPPDATA changed Playwright's default browser-cache lookup. A fresh-process
+read-only probe confirmed that path did not contain Chromium; the original
+installation existed. Selecting that verified installed executable explicitly
+allowed the next attempt to observe initialization and submission. An auxiliary
+cross-realm RegExp check initially omitted cookie-overlay observations; correcting
+only the ignored diagnostic script and repeating with another fresh copy
+completed the UI evidence. No tracked implementation changed for these driver
+corrections and neither incomplete attempt is presented as full authentication.
+
+Final actual startup used frontend_command():
+
+```text
+node node_modules/next/dist/bin/next dev --hostname localhost --port 18701
+```
+
+Both resolved localhost families passed the actual preflight. The actual
+listener was 127.0.0.1:18701, PID 29088, verified by IsProcessInJob to belong to
+the owned Job Object (Node CLI PID 27856). GET /login returned 200, text/html,
+no redirect and verified login HTML; actual login_page_ready() returned READY.
+The real browser then observed:
+
+| Observation | Actual result |
+| --- | --- |
+| Fresh-context GET /api/auth/me | 401, CLIENT_INITIALIZED recorded |
+| Cookie consent dialog | Visible, did not cover submit-button center |
+| Normal locator trial action | READY; no forced click or dismissal needed |
+| Real form submission | One POST /api/auth/login request event |
+| Login POST response | 500, recorded numerically |
+| Identity assertion | Failed as expected without a backend |
+| Authenticated identity | Not verified; no success claimed |
+| Authentication phase summary | PARTIAL, seven actual records |
+
+The 500 belongs to this intentionally backend-free diagnostic. It does not
+identify CI #215's response status or failure cause. No successful /chat
+navigation, authenticated cookie or /me verification was observed locally.
+The visible cookie dialog did not intercept the normal submit action in this
+tested viewport, so no consent dismissal, force-click or UI bypass was added.
+The trial action did not submit; exactly one actual form submission followed.
+
+Actual sanitized lines emitted by the Python reader during the final diagnostic:
+
+```json
+{"account":"OWNER","elapsed_ms":3526,"kind":"authentication_phase","phase":"CLIENT_INITIALIZED","status":401}
+{"account":"OWNER","elapsed_ms":3709,"kind":"authentication_phase","phase":"POST_REQUEST"}
+{"account":"OWNER","elapsed_ms":4645,"kind":"authentication_phase","phase":"LOGIN_RESPONSE","status":500}
+{"account":"OWNER","category":"ASSERTION_FAILURE","elapsed_ms":4649,"kind":"authentication_phase","phase":"FAILED","stage":"IDENTITY_VERIFIED"}
+{"kind":"authentication","outcome":"PARTIAL"}
+```
+
+The diagnostic outcome is PASS_DIAGNOSTIC_ONLY, authentication_success=false.
+It demonstrates real client initialization, an actual UI-generated POST and
+the evidence handoff under suppressed child output; it is not connected E2E.
+No backend, PostgreSQL, Redis, Celery, Docker, WSL or commercial Provider ran.
+Owned Job Objects terminated only the created frontend/browser process trees,
+the owner processes were waited for, IPv4/IPv6 frontend listeners closed,
+backend reservations were released, and all three owned diagnostic directories
+were removed. No real dotenv or private application data was accessed.
+
+Exactly four existing tracked paths changed:
+
+```text
+ M backend/tests/core/test_atomic7_demo_provider.py
+ M docs/v0.13/atomic7-full-stack-integration-demo.md
+ M frontend/e2e-connected/demo.connected.ts
+ M scripts/atomic7/run.py
+```
+
+Previous report content is preserved as an unchanged prefix. Final branch,
+HEAD, HEAD tree, main and historical tag match the initial identity above;
+staging is empty and git diff --check exits 0. All changes remain local and
+unstaged. No branch creation/switch, stage/commit/amend/push, PR modification,
+Actions rerun, dependency installation or Atomic 8 work occurred. Atomic 8's
+vulnerability-disposition requirement is preserved.
+
+The /dashboard expectation defect is confirmed and corrected. The initialization
+observation and evidence handoff are supported locally, but the exact CI #215
+line-45 cause remains UNCONFIRMED. Actual successful authentication for all three
+ordinary users, /chat/cookie/authenticated-/me assertions, complete business
+execution and independent database persistence verification remain NOT RUN
+locally and mandatory in subsequent Linux CI. Full CI resolution remains
+PENDING. Neither Final Source Review PASS nor Atomic 7 COMPLETE is declared.
+
+Await ChatGPT Review Fix 5 Report Review.

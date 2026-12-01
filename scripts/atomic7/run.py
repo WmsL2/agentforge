@@ -38,6 +38,40 @@ OPT_IN = "AGENTFORGE_ATOMIC7_CONNECTED"
 WORKER = "atomic7-demo@localhost"
 TASKS = {"agentforge.knowledge.index.execute", "agentforge.workflow.execute"}
 UV = ["uv", "run", "--no-sync"]
+AUTH_PHASES = {
+    "NAVIGATION",
+    "CLIENT_INITIALIZED",
+    "FORM_READY",
+    "SUBMIT_ACTION",
+    "POST_REQUEST",
+    "LOGIN_RESPONSE",
+    "REQUEST_FAILED",
+    "IDENTITY_VERIFIED",
+    "CHAT_NAVIGATION",
+    "HTTPONLY_COOKIE",
+    "ME_RESPONSE",
+    "AUTHENTICATED_ME",
+    "FAILED",
+}
+AUTH_STATUSES = {
+    "CLIENT_INITIALIZED": 401,
+    "LOGIN_RESPONSE": 200,
+    "ME_RESPONSE": 200,
+    "AUTHENTICATED_ME": 200,
+}
+AUTH_CATEGORIES = {
+    "PAGE_CLOSED",
+    "WAIT_RESPONSE_TIMEOUT",
+    "LOCATOR_ACTION_TIMEOUT",
+    "LOCATOR_ACTION",
+    "ASSERTION_FAILURE",
+    "TEST_TIMEOUT",
+    "UNCLASSIFIED",
+    "ERR_CONNECTION_REFUSED",
+    "ERR_CONNECTION_RESET",
+    "ERR_ABORTED",
+    "ERR_FAILED",
+}
 
 
 def playwright_command(*, collection=False):
@@ -131,6 +165,17 @@ def runner_report(path, *, collection=False):
                     r"Target page, context or browser has been closed|Browser (?:has been closed|closed)",
                 ),
                 ("NAV_OTHER", r"page\.goto:"),
+                (
+                    "WAIT_RESPONSE_TIMEOUT",
+                    r"page\.waitForResponse: Timeout \d+ms exceeded",
+                ),
+                (
+                    "LOCATOR_ACTION_TIMEOUT",
+                    r"locator\.[a-zA-Z]+: Timeout \d+ms exceeded",
+                ),
+                ("LOCATOR_ACTION", r"locator\.(?:click|fill|check|press):"),
+                ("ASSERTION_FAILURE", r"\bexpect(?:\(|\.)"),
+                ("TEST_TIMEOUT", r"Test timeout of \d+ms exceeded"),
                 ("NO_TESTS", r"^Error: No tests found"),
                 (
                     "INVALID_DECLARATION",
@@ -150,6 +195,14 @@ def runner_report(path, *, collection=False):
         fields = {"category": category}
         if category.startswith("NAV_") or category == "PAGE_CLOSED":
             fields["phase"] = "browser navigation"
+        elif category in {
+            "WAIT_RESPONSE_TIMEOUT",
+            "LOCATOR_ACTION_TIMEOUT",
+            "LOCATOR_ACTION",
+            "ASSERTION_FAILURE",
+            "TEST_TIMEOUT",
+        }:
+            fields["phase"] = "browser execution"
         location = error.get("location")
         if isinstance(location, dict):
             name = str(location.get("file", "")).replace("\\", "/").rsplit("/", 1)[-1]
@@ -167,6 +220,92 @@ def runner_report(path, *, collection=False):
             raise ValueError("Connected collection gate failed")
         diagnostic("collection", outcome="PASS", tests=len(identities))
     return not errors
+
+
+def summarize_authentication(path):
+    """Validate the complete bounded snapshot before emitting any phase record."""
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(32769)
+        if len(data) > 32768:
+            raise ValueError
+        report = json.loads(data)
+        if not isinstance(report, dict) or set(report) != {"version", "records"}:
+            raise ValueError
+        if type(report["version"]) is not int or report["version"] != 1:
+            raise ValueError
+        records = report["records"]
+        if not isinstance(records, list) or len(records) > 96:
+            raise ValueError
+        for record in records:
+            if not isinstance(record, dict) or not {
+                "account",
+                "phase",
+                "elapsed_ms",
+            } <= set(record):
+                raise ValueError
+            if set(record) - {
+                "account",
+                "phase",
+                "elapsed_ms",
+                "status",
+                "category",
+                "stage",
+            }:
+                raise ValueError
+            if (
+                record["account"] not in {"OWNER", "ADMIN", "MEMBER"}
+                or record["phase"] not in AUTH_PHASES
+            ):
+                raise ValueError
+            if (
+                type(record["elapsed_ms"]) is not int
+                or not 0 <= record["elapsed_ms"] <= 310000
+            ):
+                raise ValueError
+            if "status" in record and (
+                type(record["status"]) is not int or not 100 <= record["status"] <= 599
+            ):
+                raise ValueError
+            if record["phase"] in AUTH_STATUSES and "status" not in record:
+                raise ValueError
+            if "category" in record and record["category"] not in AUTH_CATEGORIES:
+                raise ValueError
+            if "stage" in record and record["stage"] not in AUTH_PHASES - {
+                "FAILED",
+                "REQUEST_FAILED",
+            }:
+                raise ValueError
+            if (
+                record["phase"] in {"FAILED", "REQUEST_FAILED"}
+                and "category" not in record
+            ):
+                raise ValueError
+            if record["phase"] == "FAILED" and "stage" not in record:
+                raise ValueError
+    except (OSError, ValueError, TypeError, KeyError):
+        diagnostic(
+            "authentication", outcome="MISSING" if not path.exists() else "INVALID"
+        )
+        return False
+    diagnostic("authentication", outcome="READ", records=len(records))
+    for record in records:
+        diagnostic("authentication_phase", **record)
+    required = AUTH_PHASES - {"FAILED", "REQUEST_FAILED"}
+    complete = all(
+        required
+        <= {record["phase"] for record in records if record["account"] == account}
+        for account in ("OWNER", "ADMIN", "MEMBER")
+    ) and all(
+        record["phase"] not in {"FAILED", "REQUEST_FAILED"}
+        and (
+            record["phase"] not in AUTH_STATUSES
+            or record["status"] == AUTH_STATUSES[record["phase"]]
+        )
+        for record in records
+    )
+    diagnostic("authentication", outcome="COMPLETE" if complete else "PARTIAL")
+    return complete
 
 
 class LoginIdentity(HTMLParser):
@@ -665,6 +804,11 @@ class Processes:
         directory = Path(self.env["ATOMIC7_DEMO_DIR"])
         if name in {"connected Chromium", "connected collection"}:
             collection = name == "connected collection"
+            valid_authentication = (
+                summarize_authentication(directory / "authentication.json")
+                if not collection
+                else False
+            )
             try:
                 valid_runner = runner_report(
                     directory / ("collection.json" if collection else "runner.json"),
@@ -680,6 +824,8 @@ class Processes:
                 return
             if complete:
                 verify_junit(directory / "connected.xml")
+                if not valid_authentication:
+                    raise ValueError("Authentication phase evidence incomplete")
             else:
                 try:
                     summarize_junit(directory / "connected.xml")

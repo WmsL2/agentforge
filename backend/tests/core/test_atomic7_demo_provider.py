@@ -654,3 +654,204 @@ def test_redirect_diagnostics_are_bounded_and_never_follow(monkeypatch, capsys, 
         assert record["origin"] == "LOOPBACK_IPV4"
         assert record["origin_relation"] == "DIFFERENT_ORIGIN" and record["host_changed"]
     assert HARNESS["NoRedirect"]().redirect_request(None, None, None, None, None) is None
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "success",
+        "admin",
+        "wrong_identity",
+        "foreign_chat",
+        "missing_cookie",
+        "wrong_me",
+        "initial_status",
+        "click_failure",
+        "response_timeout",
+    ],
+)
+def test_login_helper_executes_ordinary_user_contract_without_a_browser(mode):
+    """Execute the actual transpiled helper with transport/UI seams, never a backend."""
+    import subprocess
+
+    script = r"""
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const ts=require('./node_modules/typescript'),mode=process.argv[1];
+const source=fs.readFileSync('e2e-connected/demo.connected.ts','utf8');
+const state={handlers:{},waits:[],url:'http://localhost:18701/login',records:[],closed:false,order:[]};
+const base='http://localhost:18701';
+const user={id:'synthetic-id',email:mode==='wrong_identity'?'other@example.com':'atomic7-owner@example.com',role:mode==='admin'?'admin':'user'};
+const response=(path,status,data,method='GET')=>({url:()=>base+path,status:()=>status,ok:()=>status>=200&&status<300,json:async()=>data,request:()=>({method:()=>method})});
+const deliver=r=>{for(const w of state.waits)if(w.predicate(r))w.resolve(r);};
+const locator={fill:async()=>{},click:async()=>{
+ state.order.push('click');
+ if(mode==='click_failure'){for(const w of state.waits)w.reject(new Error('page.waitForResponse: Target page, context or browser has been closed'));throw new Error('locator.click: Timeout 12000ms exceeded');}
+ const req={url:()=>base+'/api/auth/login',method:()=> 'POST',failure:()=>null};
+ for(const f of state.handlers.request||[])f(req);
+ if(mode==='response_timeout'){for(const w of state.waits)w.reject(new Error('page.waitForResponse: Timeout 12000ms exceeded'));return;}
+ state.url=mode==='foreign_chat'?'http://outside.invalid/chat':base+'/chat';
+ deliver(response('/api/auth/login',200,{user},'POST'));
+}};
+const page={url:()=>state.url,locator:()=>locator,getByLabel:()=>locator,getByRole:()=>locator,
+ on:(name,fn)=>{(state.handlers[name]??=[]).push(fn);},off:(name,fn)=>{state.handlers[name]=(state.handlers[name]||[]).filter(x=>x!==fn);},
+ waitForResponse:(predicate)=>{state.order.push('observe');return new Promise((resolve,reject)=>state.waits.push({predicate,resolve,reject}));},
+ goto:async()=>{state.order.push('navigate');deliver(response('/api/auth/me',mode==='initial_status'?200:401,{}));return response('/login',200,{});},
+ request:{get:async(path,options)=>{assert.equal(path,'/api/auth/me');assert.equal(options.maxRedirects,0);return response('/api/auth/me',200,{...user,id:mode==='wrong_me'?'other-id':user.id});}}
+};
+const context={newPage:async()=>page,cookies:async()=>mode==='missing_cookie'?[]:[{name:'access_token',httpOnly:true}],close:async()=>{state.closed=true;}};
+const browser={newContext:async()=>context};
+const expect=actual=>({toBe:expected=>assert.equal(actual,expected),toBeTruthy:()=>assert.ok(actual),toEqual:expected=>assert.deepEqual(actual,expected),
+ toMatchObject:expected=>{for(const [k,v]of Object.entries(expected))assert.deepEqual(actual[k],v);},
+ not:{toBeNull:()=>assert.notEqual(actual,null)},
+ toHaveURL:async(expected)=>assert.equal(actual.url(),expected),toHaveText:async()=>{},toBeVisible:async()=>{},toBeEnabled:async()=>{}
+});
+const test=()=>{};test.describe={configure:()=>{}};test.beforeAll=()=>{};test.afterAll=()=>{};
+const sandbox={exports:{},Error,URL,console,process:{env:{ATOMIC7_DEMO_DIR:'/owned/agentforge-atomic7-seam'}},
+ require:name=>name==='@playwright/test'?{expect,test}:name==='node:fs'?{writeFileSync:(path,text)=>{state.records=JSON.parse(text).records;}}:require(name)};
+vm.createContext(sandbox);vm.runInContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText+'\nexports.runLogin=login;',sandbox);
+(async()=>{let succeeded=false;try{await sandbox.exports.runLogin(browser,'owner');succeeded=true;}catch{}await new Promise(resolve=>setImmediate(resolve));
+ console.log(JSON.stringify({succeeded,records:state.records,closed:state.closed,order:state.order}));})().catch(()=>process.exit(1));
+"""
+    result = subprocess.run(
+        ["node", "-e", script, mode],
+        cwd=ROOT / "frontend",
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, "Node seam failed without emitting unrestricted stderr"
+    report = json.loads(result.stdout)
+    assert report["succeeded"] == (mode == "success")
+    assert report["order"][:2] == ["observe", "navigate"]
+    phases = {record["phase"] for record in report["records"]}
+    assert "NAVIGATION" in phases
+    if mode == "success":
+        assert {
+            "CLIENT_INITIALIZED",
+            "POST_REQUEST",
+            "LOGIN_RESPONSE",
+            "IDENTITY_VERIFIED",
+            "CHAT_NAVIGATION",
+            "HTTPONLY_COOKIE",
+            "AUTHENTICATED_ME",
+        } <= phases
+        assert not report["closed"]
+    else:
+        assert "FAILED" in phases and report["closed"]
+        assert "AUTHENTICATED_ME" not in phases
+    assert all(record["account"] == "OWNER" for record in report["records"])
+
+
+def authentication_records():
+    records = []
+    for account in ("OWNER", "ADMIN", "MEMBER"):
+        for phase in HARNESS["AUTH_PHASES"] - {"FAILED", "REQUEST_FAILED"}:
+            item = {"account": account, "phase": phase, "elapsed_ms": 1}
+            if phase in HARNESS["AUTH_STATUSES"]:
+                item["status"] = HARNESS["AUTH_STATUSES"][phase]
+            records.append(item)
+    return records
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "complete",
+        "partial",
+        "status",
+        "bool_status",
+        "string_status",
+        "bad_account",
+        "bad_phase",
+        "extra_sensitive",
+        "bad_category",
+        "bad_elapsed",
+        "missing",
+        "malformed",
+        "oversized",
+        "too_many",
+    ],
+)
+def test_authentication_evidence_is_bounded_and_allowlisted(tmp_path, capsys, variant):
+    records = authentication_records()
+    if variant == "partial":
+        records = records[:1]
+    elif variant in {"status", "bool_status", "string_status"}:
+        record = next(item for item in records if item["phase"] == "LOGIN_RESPONSE")
+        record["status"] = {"status": 503, "bool_status": True, "string_status": "200"}[variant]
+    elif variant == "bad_account":
+        records[0]["account"] = "synthetic-secret"
+    elif variant == "bad_phase":
+        records[0]["phase"] = "synthetic-secret"
+    elif variant == "extra_sensitive":
+        records[0]["body"] = "synthetic-secret"
+    elif variant == "bad_category":
+        records[0]["category"] = "synthetic-secret"
+    elif variant == "bad_elapsed":
+        records[0]["elapsed_ms"] = True
+    elif variant == "too_many":
+        records *= 4
+    path = tmp_path / "authentication.json"
+    if variant != "missing":
+        path.write_text(json.dumps({"version": 1, "records": records}), encoding="utf-8")
+    if variant == "malformed":
+        path.write_text("synthetic-secret invalid", encoding="utf-8")
+    elif variant == "oversized":
+        path.write_text("synthetic-secret" * 3000, encoding="utf-8")
+    assert HARNESS["summarize_authentication"](path) == (variant == "complete")
+    output = capsys.readouterr().out
+    assert "synthetic-secret" not in output
+    if variant == "status":
+        assert '"status": 503' in output and '"outcome": "COMPLETE"' not in output
+    elif variant not in {"complete", "partial"}:
+        assert json.loads(output)["outcome"] == ("MISSING" if variant == "missing" else "INVALID")
+
+
+@pytest.mark.parametrize(
+    "signature,category",
+    [
+        ("page.waitForResponse: Timeout 12000ms exceeded", "WAIT_RESPONSE_TIMEOUT"),
+        ("locator.click: Timeout 12000ms exceeded", "LOCATOR_ACTION_TIMEOUT"),
+        ("locator.fill: Element is not editable", "LOCATOR_ACTION"),
+        ("Error: expect(received).toBe(expected)", "ASSERTION_FAILURE"),
+        ("Test timeout of 95000ms exceeded", "TEST_TIMEOUT"),
+        ("Target page, context or browser has been closed", "PAGE_CLOSED"),
+        ("login response unavailable", "UNCLASSIFIED"),
+    ],
+)
+def test_login_runner_signatures_are_sanitized(tmp_path, capsys, signature, category):
+    path = tmp_path / "runner.json"
+    path.write_text(
+        json.dumps(
+            {
+                "errors": [
+                    {
+                        "message": signature + " synthetic-secret",
+                        "location": {"file": HARNESS["SPEC"], "line": 45},
+                    }
+                ],
+                "suites": [],
+            }
+        )
+    )
+    assert not HARNESS["runner_report"](path)
+    output = capsys.readouterr().out
+    assert json.loads(output.splitlines()[0])["category"] == category
+    assert "synthetic-secret" not in output
+
+
+def test_failed_browser_still_emits_authentication_phases(tmp_path, monkeypatch, capsys):
+    from unittest.mock import Mock
+
+    records = [{"account": "OWNER", "phase": "LOGIN_RESPONSE", "elapsed_ms": 4, "status": 401}]
+    (tmp_path / "authentication.json").write_text(json.dumps({"version": 1, "records": records}))
+    child = Mock()
+    child.wait.return_value = 1
+    monkeypatch.setattr(HARNESS["subprocess"], "Popen", Mock(return_value=child))
+    with pytest.raises(ValueError):
+        HARNESS["Processes"]({"ATOMIC7_DEMO_DIR": str(tmp_path)}).check(
+            "connected Chromium", ["node"], tmp_path, 1
+        )
+    output = capsys.readouterr().out
+    assert '"phase": "LOGIN_RESPONSE"' in output and '"status": 401' in output
+    assert '"outcome": "FAIL"' in output and '"outcome": "PASS"' not in output
