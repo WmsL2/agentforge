@@ -1147,3 +1147,236 @@ locally and mandatory in subsequent Linux CI. Full CI resolution remains
 PENDING. Neither Final Source Review PASS nor Atomic 7 COMPLETE is declared.
 
 Await ChatGPT Review Fix 5 Report Review.
+
+## Review Fix 6 — RF-10 Test Dependency Isolation
+
+### Exact baseline and CI #216 root cause
+
+The initial branch was review/v013-atomic7-full-stack-integration-demo with
+clean working tree and empty staging. HEAD was
+093004ae8a2502c9e904f408697fcc75c6d0b746, HEAD tree
+f26691cfb21fe4bdbac3c43f1566e620052bd0be, main
+b2b4f369009a779725cbe17ee83e64d14d6b5163, and peeled v0.12.0
+6e4cca6bc188d829bc09431080b08ad86e37f3fb. PR #46 was not modified.
+
+The maintainer supplied verified CI #216 evidence: 16 jobs succeeded, one
+failed and one was skipped. The only failed job was backend test, job
+142615161834, Run tests. All nine parameters of
+test_login_helper_executes_ordinary_user_contract_without_a_browser failed
+at test_atomic7_demo_provider.py:722 because Node v24.22.3 could not require
+./node_modules/typescript (MODULE_NOT_FOUND). Its final result was 9 failed,
+1669 passed, 136 skipped, 150 warnings. The backend job installs Python
+dependencies, not frontend node_modules. The pytest-to-Node/TypeScript call
+introduced a test dependency boundary defect, not a login business defect.
+
+[CI #216](https://github.com/WmsL2/agentforge/actions/runs/46634315146)
+[Backend job](https://github.com/WmsL2/agentforge/actions/runs/46634315146/job/142615161834)
+
+### Preserve real Linux success evidence
+
+The same CI run's v013-atomic7-connected-demo-e2e job 142615162428 succeeded.
+OWNER, ADMIN and MEMBER each recorded CLIENT_INITIALIZED 401, POST_REQUEST,
+LOGIN_RESPONSE 200, IDENTITY_VERIFIED, CHAT_NAVIGATION, HTTPONLY_COOKIE,
+ME_RESPONSE 200 and AUTHENTICATED_ME 200. All three business scenarios passed:
+
+- Connected Knowledge lifecycle.
+- Connected explicit Workflow approval and resume.
+- Connected Agent knowledge tool and membership revocation.
+
+Connected Chromium and persisted scenario evidence gates passed; the supplied
+log explicitly said "Connected Chromium gate and persisted scenario evidence
+passed." atomic7-postgres-release-e2e and
+v013-atomic6-auth-session-postgres-e2e also succeeded. This is accepted historical
+Linux evidence, not a locally rerun E2E claim. CI #215's historical exact failure
+cause remains UNCONFIRMED.
+
+[Successful connected job](https://github.com/WmsL2/agentforge/actions/runs/46634315146/job/142615162428)
+
+### Dependency boundary and migration mapping
+
+Only the nine-parameter Python behavior test, including its local subprocess
+import and embedded JavaScript driver, was removed. All other Python tests
+remain byte-equivalent after that deletion: evidence parsing/validation,
+redaction, bounds, readiness, collection, child execution and persistence gates
+are retained. No skip, xfail, dependency probe bypass or package installation
+was added.
+
+The new frontend/src/lib/atomic7-login.test.ts follows the existing src/lib
+*.test.ts convention. Before adding it, vitest.config.ts, vitest.setup.ts,
+TypeScript strict configuration, ESLint and both Playwright configurations were
+inspected. Vitest's existing include glob discovers the new file for both
+test:run and test:coverage. Its Node environment works with the existing setup.
+Ordinary Playwright is confined to e2e; connected Playwright is confined to
+e2e-connected and demo.connected.ts. No configuration changes were necessary.
+
+TypeScript is an existing frontend devDependency. The test reads the actual
+demo.connected.ts, transpiles it, and invokes its real login function inside a
+fresh Node VM per case. It does not copy the login implementation. Playwright
+registration, UI, transport and evidence writes are isolated seams, so no
+browser, backend, filesystem evidence write, database or network is used.
+
+| Former Python parameter | Mandatory Vitest case | Contract exercised |
+| --- | --- | --- |
+| success | success | Ordinary user, exact /chat, cookie, matching /me, complete phases |
+| admin | admin | Reject platform-admin response |
+| wrong_identity | wrong_identity | Reject wrong synthetic account |
+| foreign_chat | foreign_chat | Reject external authenticated-looking destination |
+| missing_cookie | missing_cookie | Require same-origin HttpOnly access_token |
+| wrong_me | wrong_me | Require login and authenticated /me identity equality |
+| initial_status | initial_status | Require initial 401 before any submit |
+| click_failure | click_failure | Consume observer failure, close context, no POST |
+| response_timeout | response_timeout | One POST does not imply a received response |
+
+For success and failures, assertions check observer registration before
+navigation, request/requestfailed and POST response listeners before click,
+click/POST/response/identity-GET counts, listener detachment, actual completed
+phases, and the exact failed stage. Failures must close context, record FAILED
+and never record AUTHENTICATED_ME. Response predicates are also checked against
+foreign origins, incorrect methods and unexpected query strings. The VM
+consumes raw helper exceptions; escaping assertion messages contain fixed
+contract labels, not response objects, credentials or error stacks.
+
+The old CompletedProcess carried command source, stdout and stderr into a
+pytest assertion. A custom assertion message did not guarantee pytest's
+introspection would redact that object. The migration removes that subprocess
+boundary rather than printing its captured stderr or retaining a conditional
+Python fallback. New assertions do not serialize raw helper inputs/results.
+
+### Dependency isolation and mutation evidence
+
+An owned temporary source export outside the repository contained committed
+backend/scripts/frontend source, without frontend node_modules, backend .venv,
+dotenv, existing build output or private application data. It reused the
+already-installed Python environment through a copy of the offline launcher
+whose interpreter path alone was pointed at the installed venv. Its cwd/root
+remained the temporary export. No normal node_modules was removed, renamed,
+moved or overwritten.
+
+Before migration, selecting the old behavior test produced 9 failed,
+110 deselected, 54 warnings. The short pytest traceback omitted the underlying
+stderr, so the unchanged embedded script was also executed for each parameter
+in that same dependency-free cwd. All nine Node exits were 1 and captured stderr
+contained both Cannot find module './node_modules/typescript' and
+MODULE_NOT_FOUND. Only fixed classifications were printed. Local Node was
+v22.13.0; the supplied Linux CI used v24.22.3. The shared missing-module failure
+was reproduced without claiming platform equivalence in other respects.
+
+After overlaying only the migrated Python test file, the same export had no
+frontend node_modules and neither Node nor Bun on PATH. Its complete Atomic 7
+focused selection passed: 110 passed, 54 warnings, zero skips/errors/failures.
+Thus Python focused tests no longer require Node/TypeScript execution. The
+original developer dependencies remained present and unchanged by isolation.
+
+Mutation validation used another owned temporary project with the same new
+test assertions and a copy of the real helper. Dependency imports referenced
+installed frontend modules read-only, with caches inside the temporary root.
+The unmodified control ran all nine cases and passed. Changing only the copied
+helper's exact /chat navigation assertion to /dashboard produced 3 failures
+(success, missing_cookie, wrong_me) and 6 passes, exit 1. The success contract
+therefore detects a broken real helper, not just the mock's own behavior.
+
+An initial auxiliary mutation control collected zero tests and was not accepted
+as proof. The final driver used the installed Node Vitest CLI with file-URL
+imports; its report-path expression was corrected before the successful
+control/mutant pair. All temporary mutation copies were removed. The workspace
+demo.connected.ts is unchanged against HEAD. The Python export cleanup required
+elevation for its pytest cache ACL and then completed; no existing cache or
+dependency directory was deleted.
+
+### Full verification commands and actual results
+
+Normal workspace regressions used the established synthetic offline launcher:
+
+```powershell
+python .cache/atomic4-offline/run.py pytest tests/core/test_atomic7_demo_provider.py -q --tb=short --basetemp=D:/agent_project/agentforge/.cache/atomic4-offline/rf6-provider-temp
+python .cache/atomic4-offline/run.py pytest tests/core/test_atomic7_demo_provider.py tests/test_agents.py tests/test_security.py tests/test_services_conversation.py tests/test_conversation_message_ownership.py tests/api/test_conversation_authorization.py tests/api/test_auth.py tests/core/test_atomic6_security.py tests/core/test_deployment_contract.py tests/core/test_operational_observability.py tests/knowledge/test_document_service.py -q --tb=short --basetemp=D:/agent_project/agentforge/.cache/atomic4-offline/rf6-focus-temp
+python .cache/atomic4-offline/run.py pytest tests/api tests/core tests/worker tests/workflow tests/knowledge tests/agent_runtime tests/composition tests/integrations tests/tool tests/schemas tests/workspace tests/test_core.py tests/test_version.py tests/test_security.py tests/test_agents.py tests/test_services_conversation.py tests/test_conversation_message_ownership.py -q --tb=short --basetemp=D:/agent_project/agentforge/.cache/atomic4-offline/rf6-broad-temp
+python .cache/atomic4-offline/run.py frontend test:run src/lib/atomic7-login.test.ts
+python .cache/atomic4-offline/run.py frontend test:run
+python .cache/atomic4-offline/run.py frontend test:coverage
+python .cache/atomic4-offline/run.py frontend type-check
+python .cache/atomic4-offline/run.py frontend lint
+python .cache/atomic4-offline/run.py frontend test:e2e e2e/auth.spec.ts e2e/home.spec.ts e2e/workflow-execution.spec.ts e2e/knowledge-management.spec.ts e2e/workflow-knowledge.spec.ts --project=chromium --list
+python .cache/atomic4-offline/run.py ruff.exe check app tests cli
+python .cache/atomic4-offline/run.py ruff.exe format --check app tests cli
+python .cache/atomic4-offline/run.py ty.exe check
+backend/.venv/Scripts/ruff.exe check scripts/atomic7
+backend/.venv/Scripts/ruff.exe format --check scripts/atomic7
+git diff --check
+```
+
+Connected collection used the unchanged installed Node CLI and synthetic
+environment in an owned temporary directory, then validated runner_report's
+exact scenario identities and removed its directory:
+
+```text
+node node_modules/playwright/cli.js test --config=playwright.connected.config.ts --list
+```
+
+The ignored rf6-isolate.py / rf6-isolated-after.py drivers exported the baseline,
+ran the old nine parameters, then ran the migrated full focused file under the
+same copied launcher without Node/Bun on PATH. Captured isolated results and
+fixed missing-module classifications were retained as local ignored reports.
+The ignored rf6-mutation.py driver executed the control/mutant pair with the
+installed Node Vitest CLI. No temporary mutation remains in the working tree.
+
+| Check | Actual result | Exit |
+| --- | --- | --- |
+| Isolated Python, no frontend deps or Node/Bun PATH | 110 passed, 54 warnings, zero skips | 0 |
+| Workspace Atomic 7 focused | 110 passed, 54 warnings | 0 |
+| Exact backend focused | 345 passed, 54 warnings | 0 |
+| Exact backend broad | 1585 passed, 150 warnings | 0 |
+| New focused Vitest | 9 passed, no skip | 0 |
+| Full Vitest | 43 files, 1054 passed | 0 |
+| CI-equivalent test:coverage | 43 files, 1054 passed; thresholds passed | 0 |
+| Frontend type-check | No diagnostics | 0 |
+| Frontend ESLint | 0 errors, 12 warnings | 0 |
+| Ruff app/tests/cli and scripts/atomic7 | All checks passed | 0 |
+| Ruff format app/tests/cli | 517 files already formatted | 0 |
+| Ruff format scripts/atomic7 | 2 files already formatted | 0 |
+| Python syntax | Scripts and changed test parsed | 0 |
+| ty | 2 existing Workflow diagnostics | 0 |
+| Connected collection | 3 exact identities, zero runner errors | 0 |
+| Existing collection | 42 tests in 6 files | 0 |
+| git diff --check | No whitespace errors | 0 |
+
+Coverage explicitly reported atomic7-login.test.ts (9 tests). Aggregate
+statements/branches/functions/lines were 69.23% / 100% / 60.86% / 69.23%, above
+the unchanged 50% / 90% / 40% / 50% thresholds. Normal regression selections
+have zero failures/errors/skips; expected pre-fix and mutation failures are
+reported separately above. Pydantic deprecation, Vite CJS/component/query
+notices, 12 actual ESLint warnings and two existing ty diagnostics remain.
+All requested test counts match the expected nine-test migration, with one
+additional frontend test file and no other test deletions.
+
+### Scope, Git state and remaining risks
+
+Exactly these three paths changed, all local and unstaged:
+
+```text
+ M backend/tests/core/test_atomic7_demo_provider.py
+ M docs/v0.13/atomic7-full-stack-integration-demo.md
+?? frontend/src/lib/atomic7-login.test.ts
+```
+
+The backend diff was verified to be exactly the old parameterized test's
+removal. Prior report content remains an unchanged prefix. Connected scenario
+and authentication code, scripts/atomic7/run.py, Provider/evidence verifier,
+Playwright configurations, Workflow/Agent/Knowledge/RBAC/persistence source,
+CI workflow, package.json, lockfiles, Python dependencies and dependency
+versions were not modified. No optional execution/skip fallback was introduced.
+
+Final branch, HEAD, HEAD tree, main and historical tag match the initial
+identity above. Staging is empty. No branch operation, add/commit/amend/push,
+merge, tag/main update, PR operation, Actions rerun, dependency installation,
+browser/backend/data-service startup or Atomic 8 work occurred. The Atomic 8
+vulnerability-disposition requirement is preserved.
+
+The VM behavior tests remain seams and do not replace real connected E2E.
+This task did not rerun full-stack services or actual PostgreSQL/browser E2E;
+the accepted real Linux CI #216 success remains the integration evidence.
+Publication and a later CI run are outside this local unstaged implementation.
+CI #215's historical precise cause is still unconfirmed. Neither Final Source
+Review PASS nor Atomic 7 COMPLETE is declared.
+
+Await ChatGPT Review Fix 6 Report Review.
