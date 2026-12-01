@@ -30,7 +30,16 @@ async function json<T>(response: Response | APIResponse, status: number): Promis
 async function login(browser: Browser, role: string): Promise<Page> {
   const context = await browser.newContext({ baseURL, locale: "en-US", acceptDownloads: true });
   const page = await context.newPage();
-  await page.goto("/login");
+  const navigation = await page.goto("/login", { waitUntil: "domcontentloaded" });
+  expect(navigation, "Login navigation must return a document response").not.toBeNull();
+  expect(navigation!.status(), "Login page HTTP status").toBe(200);
+  const destination = new URL(page.url());
+  expect(destination.origin).toBe(baseURL);
+  expect(destination.pathname).toBe("/login");
+  await expect(page.locator("h1")).toHaveText("Sign in to your workspace.");
+  await expect(page.getByLabel(/email/i)).toBeVisible();
+  await expect(page.getByLabel(/password/i)).toBeVisible();
+  await expect(page.getByRole("button", { name: /sign in|log in|login/i })).toBeEnabled();
   await page.getByLabel(/email/i).fill(`atomic7-${role}@example.com`);
   await page.getByLabel(/password/i).fill("Atomic7Synthetic!72");
   const loginResponse = page.waitForResponse((res) =>

@@ -451,3 +451,146 @@ installation, private data access or Atomic 8 work occurred. CI #212 resolution
 requires a future authorized real CI execution.
 
 Await ChatGPT Review Fix 2 Report Review.
+
+
+## Review Fix 3 — CI #213 Browser Login Navigation
+
+The initial clean review branch review/v013-atomic7-full-stack-integration-demo
+was at 0689c8fd265cce8a07c93912f0857591a722590b, tree
+5370795ff0445a03a1c36335847e115f0d90d42c. Local main was
+b2b4f369009a779725cbe17ee83e64d14d6b5163. Peeled v0.12.0 was
+6e4cca6bc188d829bc09431080b08ad86e37f3fb and staging was empty.
+
+### Actual CI #213 facts
+
+The supplied CI run 46587356855 and connected job 142436372353 passed
+database/Redis isolation, migrations, migration head/accounts, Provider,
+FastAPI and Next.js proxy readiness, Worker registration and exact
+three-scenario Node collection. This confirms that the previous Node
+correction resolved the observed zero-test discovery behavior in that run.
+
+Chromium exited 1 about 3.8 seconds after startup. JUnit reported tests=3,
+failures=0, errors=1, skipped=2. The Knowledge lifecycle was ERROR and both
+subsequent scenarios were SKIP. The error location was demo.connected.ts:33,
+page.goto("/login") inside the shared login beforeAll. Independent persistence
+verification was NOT RUN. The exact navigation exception remains UNCONFIRMED.
+These outcomes do not establish separate business-scenario failures or an
+authentication, database or RBAC defect.
+
+[CI run](https://github.com/WmsL2/agentforge/actions/runs/46587356855)
+[Connected job](https://github.com/WmsL2/agentforge/actions/runs/46587356855/job/142436372353)
+
+### Source comparison and correction
+
+Existing frontend CI starts bun run dev with the package's next dev -p 3000,
+waits for localhost:3000/login and uses the existing browser default
+localhost:3000. The dedicated harness starts the installed Next.js CLI with
+Node, binds 127.0.0.1:18701 and uses that exact browser origin. Its environment
+is an explicit synthetic allowlist. Both use the existing Next.js development
+server and the same production login route. Previously the dedicated harness
+waited only for /api/health/ready. That confirms backend proxy readiness but
+does not establish rendered login readiness. The distinct command, host and
+environment details are confirmed differences, without proving the cause of
+the CI navigation exception.
+
+Actual locale middleware disables detection and uses as-needed prefixes with
+English as default. /login serves English through locale rewriting. No client
+redirect is required by that contract. The additional frontend login page
+phase requests only the fixed loopback /login and rejects redirects, including
+external targets, instead of following them.
+
+The readiness check requires HTTP 200, exact final URL, text/html, the current
+login h1 and form inputs email/email and password/password plus a submit button.
+It reads at most 1 MiB plus the oversize sentinel. Request socket timeout is
+five seconds and body reading has its own five-second deadline. The existing
+65-second readiness loop checks owned services before each attempt. Its wall
+time may include the final bounded HTTP attempt. Readiness diagnostics print
+only the fixed phase, outcome and numeric status.
+
+The browser now waits for DOMContentLoaded, then verifies the document
+response, status 200, expected origin/path, heading, visible email/password
+controls and enabled login button before entering credentials. Real browser
+authentication and the three business scenario names/assertions are preserved.
+No navigation retries, sleeps or automatic scenario retries were added.
+
+Navigation diagnostics recognize the seven requested net::ERR_* signatures,
+page.goto timeouts, page/browser closure and other page.goto errors. They print
+only a fixed category, browser navigation phase, allowlisted source basename
+and bounded line number. Other errors remain UNCLASSIFIED. Raw URLs, query
+parameters, HTML, passwords, cookies and exception details are excluded.
+
+Example emitted by the offline classification tests
+
+```json
+{"kind":"runner_error","category":"NAV_CONNECTION_REFUSED","phase":"browser navigation","source":"demo.connected.ts","line":33}
+```
+
+This example is synthetic and does not identify CI #213's actual exception.
+Readiness tests use injected HTTP responses for valid HTML, bad status,
+wrong identity, redirects, oversized content, timeout and JSON responses.
+They do not start a listener or browser.
+
+### Verification commands
+
+```powershell
+python .cache/atomic4-offline/run.py pytest tests/core/test_atomic7_demo_provider.py -q --tb=short
+python .cache/atomic4-offline/run.py pytest tests/core/test_atomic7_demo_provider.py tests/test_agents.py tests/test_security.py tests/test_services_conversation.py tests/test_conversation_message_ownership.py tests/api/test_conversation_authorization.py tests/api/test_auth.py tests/core/test_atomic6_security.py tests/core/test_deployment_contract.py tests/core/test_operational_observability.py tests/knowledge/test_document_service.py -q --tb=short
+python .cache/atomic4-offline/run.py pytest tests/api tests/core tests/worker tests/workflow tests/knowledge tests/agent_runtime tests/composition tests/integrations tests/tool tests/schemas tests/workspace tests/test_core.py tests/test_version.py tests/test_security.py tests/test_agents.py tests/test_services_conversation.py tests/test_conversation_message_ownership.py -q --tb=short
+python .cache/atomic4-offline/run.py frontend type-check
+python .cache/atomic4-offline/run.py frontend lint
+python .cache/atomic4-offline/run.py frontend test:run
+python .cache/atomic4-offline/run.py frontend test:e2e e2e/auth.spec.ts e2e/home.spec.ts e2e/workflow-execution.spec.ts e2e/knowledge-management.spec.ts e2e/workflow-knowledge.spec.ts --project=chromium --list
+python .cache/atomic4-offline/run.py ruff.exe check app tests cli
+python .cache/atomic4-offline/run.py ruff.exe format --check app tests cli
+python .cache/atomic4-offline/run.py ty.exe check
+backend/.venv/Scripts/ruff.exe check scripts/atomic7
+backend/.venv/Scripts/ruff.exe format --check scripts/atomic7
+git diff --check
+```
+
+Actual connected Node collection used playwright_command(collection=True) in
+an owned temporary directory under the same synthetic runtime profile, with
+AGENTFORGE_ENV_FILE=none, and passed with exactly three identities and no runner
+errors. Python syntax parsing passed. The offline launcher supplied synthetic
+settings for all regression commands. Existing Provider protocol, five
+persistence groups and strict JUnit gate were retained.
+
+
+| Check | Actual result | Exit code |
+| --- | --- | --- |
+| Provider and readiness/navigation seams | 55 passed, 54 warnings in 0.33s | 0 |
+| Exact focused selection | 290 passed, 54 warnings in 43.92s | 0 |
+| Exact broad selection | 1530 passed, 150 warnings in 53.51s | 0 |
+| Frontend type-check | No diagnostics | 0 |
+| Frontend lint | ✖ 13 problems (0 errors, 13 warnings) | 0 |
+| Full Vitest | Test Files  42 passed (42) / Tests  1045 passed (1045) | 0 |
+| Existing Playwright collection | Total: 42 tests in 6 files | 0 |
+| Ruff | All checks passed! | 0 |
+| Ruff format | 517 files already formatted | 0 |
+| ty | Found 2 diagnostics | 0 |
+
+All final pytest and Vitest selections had zero failures and skips. ty retained
+two existing Workflow diagnostics. ESLint reported 13 warnings and zero errors.
+Vitest retained its Vite CJS deprecation notice and existing component diagnostics.
+The actual Node collection returned zero runner errors and passed the exact
+three-scenario gate. Direct scripts/atomic7 Ruff and format checks passed.
+Python syntax parsing passed, and unchanged portions of the scenario file
+after the login helper were byte-compared with HEAD.
+
+Final Git identity matches the initial baseline. Staging is empty.
+git diff --check exited 0 and the exact final four-file scope is
+
+```text
+ M backend/tests/core/test_atomic7_demo_provider.py
+ M docs/v0.13/atomic7-full-stack-integration-demo.md
+ M frontend/e2e-connected/demo.connected.ts
+ M scripts/atomic7/run.py
+```
+
+Connected Chromium navigation, listening services, real Provider, PostgreSQL,
+Redis/Worker, Docker/WSL, manual demonstration and commercial model calls
+remain NOT RUN locally. PR #46 and Actions were untouched. No Git write,
+dependency installation, private data access or Atomic 8 work occurred.
+CI #213 resolution remains pending future authorized CI execution.
+
+Await ChatGPT Review Fix 3 Report Review.

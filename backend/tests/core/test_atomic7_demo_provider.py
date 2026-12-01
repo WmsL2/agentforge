@@ -365,3 +365,106 @@ def test_nonzero_collection_fails_even_with_exact_discovery(tmp_path, monkeypatc
     output = capsys.readouterr().out
     assert '"exit_code": 9' in output
     assert '"outcome": "FAIL"' in output
+
+
+@pytest.mark.parametrize(
+    "variant", ["ready", "status", "identity", "redirect", "external", "oversized", "timeout"]
+)
+def test_login_page_readiness_is_bounded_and_exact(monkeypatch, capsys, variant):
+    from email.message import Message
+    from io import BytesIO
+    from unittest.mock import Mock
+    from urllib.error import HTTPError
+
+    html = b'<h1>Sign in to <em>your workspace.</em></h1><form><input id="email" type="email"><input id="password" type="password"><button type="submit">Sign in</button></form>'
+    if variant == "identity":
+        html = b"<h1>Unrelated page</h1><form></form>"
+    elif variant == "oversized":
+        html = b"x" * (1024 * 1024 + 1)
+    response = Mock()
+    response.status = 503 if variant == "status" else 200
+    response.geturl.return_value = HARNESS["FRONTEND_URL"] + "/login"
+    response.headers = Message()
+    response.headers["Content-Type"] = "text/html; charset=utf-8"
+    response.read1.side_effect = BytesIO(html).read1
+    response.__enter__ = Mock(return_value=response)
+    response.__exit__ = Mock(return_value=False)
+    opener = Mock()
+    opener.open.return_value = response
+    if variant == "external":
+        response.geturl.return_value = "https://outside.invalid/login?synthetic-secret"
+    elif variant == "redirect":
+        opener.open.side_effect = HTTPError("synthetic-secret", 302, "private headers", {}, None)
+    elif variant == "timeout":
+        opener.open.side_effect = TimeoutError("synthetic-secret")
+    monkeypatch.setitem(
+        HARNESS["login_page_ready"].__globals__, "build_opener", Mock(return_value=opener)
+    )
+    assert HARNESS["login_page_ready"]() == (variant == "ready")
+    opener.open.assert_called_once_with(HARNESS["FRONTEND_URL"] + "/login", timeout=5)
+    output = capsys.readouterr().out
+    assert "synthetic-secret" not in output and "Sign in" not in output
+    assert json.loads(output)["phase"] == "frontend login page"
+
+
+@pytest.mark.parametrize(
+    "signature,category",
+    [
+        ("net::ERR_CONNECTION_REFUSED", "NAV_CONNECTION_REFUSED"),
+        ("net::ERR_CONNECTION_RESET", "NAV_CONNECTION_RESET"),
+        ("net::ERR_ABORTED", "NAV_ABORTED"),
+        ("net::ERR_TOO_MANY_REDIRECTS", "NAV_REDIRECT_LOOP"),
+        ("net::ERR_EMPTY_RESPONSE", "NAV_EMPTY_RESPONSE"),
+        ("net::ERR_NAME_NOT_RESOLVED", "NAV_NAME_NOT_RESOLVED"),
+        ("net::ERR_FAILED", "NAV_FAILED"),
+        ("Timeout 20000ms exceeded", "NAV_TIMEOUT"),
+        ("Target page, context or browser has been closed", "PAGE_CLOSED"),
+        ("other navigation failure", "NAV_OTHER"),
+    ],
+)
+def test_navigation_diagnostics_use_fixed_categories(tmp_path, capsys, signature, category):
+    report = tmp_path / "runner.json"
+    report.write_text(
+        json.dumps(
+            {
+                "errors": [
+                    {
+                        "message": f"page.goto: {signature} at http://private/?token=synthetic-secret",
+                        "location": {"file": "/private/demo.connected.ts", "line": 33},
+                    }
+                ],
+                "suites": [],
+            }
+        )
+    )
+    assert not HARNESS["runner_report"](report)
+    output = capsys.readouterr().out
+    records = [json.loads(line) for line in output.splitlines()]
+    assert records[0] == {
+        "kind": "runner_error",
+        "category": category,
+        "phase": "browser navigation",
+        "source": "demo.connected.ts",
+        "line": 33,
+    }
+    assert "synthetic-secret" not in output and "http://" not in output
+
+
+def test_api_readiness_is_not_a_login_document(monkeypatch, capsys):
+    from email.message import Message
+    from unittest.mock import Mock
+
+    response = Mock(status=200)
+    response.geturl.return_value = HARNESS["FRONTEND_URL"] + "/login"
+    response.headers = Message()
+    response.headers["Content-Type"] = "application/json"
+    response.__enter__ = Mock(return_value=response)
+    response.__exit__ = Mock(return_value=False)
+    opener = Mock()
+    opener.open.return_value = response
+    monkeypatch.setitem(
+        HARNESS["login_page_ready"].__globals__, "build_opener", Mock(return_value=opener)
+    )
+    assert not HARNESS["login_page_ready"]()
+    response.read1.assert_not_called()
+    assert json.loads(capsys.readouterr().out)["outcome"] == "INVALID_HTML"

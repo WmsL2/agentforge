@@ -10,8 +10,9 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 from collections import Counter
+from html.parser import HTMLParser
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -83,6 +84,37 @@ def runner_report(path, *, collection=False):
         category = "UNCLASSIFIED"
         if isinstance(message, str):
             patterns = (
+                (
+                    "NAV_CONNECTION_REFUSED",
+                    r"page\.goto:[\s\S]*\bnet::ERR_CONNECTION_REFUSED\b",
+                ),
+                (
+                    "NAV_CONNECTION_RESET",
+                    r"page\.goto:[\s\S]*\bnet::ERR_CONNECTION_RESET\b",
+                ),
+                ("NAV_ABORTED", r"page\.goto:[\s\S]*\bnet::ERR_ABORTED\b"),
+                (
+                    "NAV_REDIRECT_LOOP",
+                    r"page\.goto:[\s\S]*\bnet::ERR_TOO_MANY_REDIRECTS\b",
+                ),
+                (
+                    "NAV_EMPTY_RESPONSE",
+                    r"page\.goto:[\s\S]*\bnet::ERR_EMPTY_RESPONSE\b",
+                ),
+                (
+                    "NAV_NAME_NOT_RESOLVED",
+                    r"page\.goto:[\s\S]*\bnet::ERR_NAME_NOT_RESOLVED\b",
+                ),
+                ("NAV_FAILED", r"page\.goto:[\s\S]*\bnet::ERR_FAILED\b"),
+                (
+                    "NAV_TIMEOUT",
+                    r"page\.goto: Timeout \d+ms exceeded|Test timeout of \d+ms exceeded[\s\S]*page\.goto",
+                ),
+                (
+                    "PAGE_CLOSED",
+                    r"Target page, context or browser has been closed|Browser (?:has been closed|closed)",
+                ),
+                ("NAV_OTHER", r"page\.goto:"),
                 ("NO_TESTS", r"^Error: No tests found"),
                 (
                     "INVALID_DECLARATION",
@@ -100,6 +132,8 @@ def runner_report(path, *, collection=False):
                 category,
             )
         fields = {"category": category}
+        if category.startswith("NAV_") or category == "PAGE_CLOSED":
+            fields["phase"] = "browser navigation"
         location = error.get("location")
         if isinstance(location, dict):
             name = str(location.get("file", "")).replace("\\", "/").rsplit("/", 1)[-1]
@@ -117,6 +151,114 @@ def runner_report(path, *, collection=False):
             raise ValueError("Connected collection gate failed")
         diagnostic("collection", outcome="PASS", tests=len(identities))
     return not errors
+
+
+class LoginIdentity(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.in_form = False
+        self.in_heading = False
+        self.heading = []
+        self.fields = set()
+        self.submit = False
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "form":
+            self.in_form = True
+        if tag == "h1":
+            self.in_heading = True
+        if (
+            self.in_form
+            and tag == "input"
+            and (attrs.get("id"), attrs.get("type"))
+            in {
+                ("email", "email"),
+                ("password", "password"),
+            }
+        ):
+            self.fields.add(attrs["id"])
+        if self.in_form and tag == "button" and attrs.get("type") == "submit":
+            self.submit = True
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self.in_form = False
+        if tag == "h1":
+            self.in_heading = False
+
+    def handle_data(self, data):
+        if self.in_heading:
+            self.heading.append(data)
+
+
+def login_page_ready():
+    # Default en is unprefixed and locale detection is disabled. Redirects are unnecessary.
+    url = FRONTEND_URL + "/login"
+    opener = build_opener(ProxyHandler({}), NoRedirect())
+    try:
+        with opener.open(url, timeout=5) as response:
+            status = response.status
+            if status != 200 or response.geturl() != url:
+                diagnostic(
+                    "readiness",
+                    phase="frontend login page",
+                    status=status,
+                    outcome="REJECTED",
+                )
+                return False
+            if response.headers.get_content_type() != "text/html":
+                diagnostic(
+                    "readiness",
+                    phase="frontend login page",
+                    status=status,
+                    outcome="INVALID_HTML",
+                )
+                return False
+            limit = 1024 * 1024
+            deadline = time.monotonic() + 5
+            data = bytearray()
+            while len(data) <= limit:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+                chunk = response.read1(min(65536, limit + 1 - len(data)))
+                if not chunk:
+                    break
+                data.extend(chunk)
+            if len(data) > 1024 * 1024:
+                diagnostic(
+                    "readiness",
+                    phase="frontend login page",
+                    status=status,
+                    outcome="OVERSIZED",
+                )
+                return False
+            page = LoginIdentity()
+            page.feed(data.decode("utf-8"))
+            ready = (
+                " ".join("".join(page.heading).split()) == "Sign in to your workspace."
+                and page.fields == {"email", "password"}
+                and page.submit
+            )
+            diagnostic(
+                "readiness",
+                phase="frontend login page",
+                status=status,
+                outcome="READY" if ready else "WRONG_PAGE",
+            )
+            return ready
+    except HTTPError as error:
+        diagnostic(
+            "readiness",
+            phase="frontend login page",
+            status=error.code,
+            outcome="HTTP_REJECTED",
+        )
+        error.close()
+        return False
+    except (URLError, TimeoutError, UnicodeError, ValueError):
+        diagnostic("readiness", phase="frontend login page", outcome="UNAVAILABLE")
+        return False
 
 
 def require_identity(env):
@@ -152,6 +294,7 @@ PHASES = (
     "Next.js",
     "Provider",
     "Next.js proxy",
+    "frontend login page",
     "registered Worker tasks",
     "connected collection",
     "connected Chromium",
@@ -543,6 +686,7 @@ def main():
                     get_json(FRONTEND_URL + "/api/health/ready")["status"] == "ready"
                 ),
             )
+            processes.wait("frontend login page", login_page_ready, timeout=65)
             task("registered Worker tasks", UV + evidence + ["worker"], timeout=45)
             task(
                 "connected collection",
