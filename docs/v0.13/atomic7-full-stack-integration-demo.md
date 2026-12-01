@@ -304,3 +304,150 @@ NOT RUN locally. No dependencies were installed, no private media or dotenv was
 accessed, and no Git write, PR operation or Atomic 8 work occurred.
 
 Await ChatGPT Review Fix 1 Report Review.
+
+
+## Review Fix 2 — CI #212 Playwright Startup and Discovery
+
+The clean review branch review/v013-atomic7-full-stack-integration-demo was at
+2cc079628be428e0aeee54caa6a2651320b46f1a with tree
+a84248d97534a36d8166773b8206e10689975739. Local main was
+b2b4f369009a779725cbe17ee83e64d14d6b5163 and peeled v0.12.0 was
+6e4cca6bc188d829bc09431080b08ad86e37f3fb. Initial staging was empty.
+
+### Actual CI evidence and uncertainty
+
+The task supplied actual PR CI #212 run 46576258233, connected job
+142399374266. Sixteen jobs succeeded, connected demo failed, and Docker
+was skipped as expected. Service initialization, dependency and Chromium
+installation, isolation checks, migrations, accounts, all three service
+readiness checks and Worker registration passed. Chromium's process exited
+1 after about 0.47 seconds. Its JUnit had tests=0, failures=0, errors=0,
+skipped=0, with all three scenario names MISSING. Independent persistence
+verification was NOT RUN. The startup exception was suppressed.
+
+[CI run](https://github.com/WmsL2/agentforge/actions/runs/46576258233)
+[Connected job](https://github.com/WmsL2/agentforge/actions/runs/46576258233/job/142399374266)
+
+The CI root cause remains UNCONFIRMED. No production business defect has
+been established. Local Windows collection reproduced a launcher difference,
+which supports the compatibility correction below without proving the
+specific Linux CI exception.
+
+### Actual CLI comparison
+
+Comparison used an owned temporary directory named agentforge-atomic7-* and
+the same environment() profile as the harness, including synthetic isolation
+identity, backend/public URLs and opt-in. Node was v22.13.0, Bun 1.3.14,
+and installed Playwright 1.62.1. All commands used --list.
+
+| Invocation from frontend | Exit | Actual discovery |
+| --- | --- | --- |
+| bun --no-env-file run test:e2e --config=playwright.connected.config.ts --list | 0 | Three exact scenario names |
+| bun --no-env-file node_modules/playwright/cli.js test --config=playwright.connected.config.ts --list | 1 | Zero scenarios |
+| node node_modules/playwright/cli.js test --config=playwright.connected.config.ts --list | 0 | Three exact scenario names |
+
+The direct Bun report contained an UNCLASSIFIED error and a recognized
+NO_TESTS error. The error identity remains unclassified because the available
+signature did not match a reviewed category. The package script and Node
+command each reported zero runner errors and exact discovery. This comparison
+was repeated after JSON diagnostics were added. No Chromium or application
+service was launched.
+
+### Implemented contracts
+
+The harness uses playwright_command() for Node-based collection and execution.
+Before running Chromium, it performs --list with the runtime profile and checks
+the actual JSON report for exactly the three scenario identities, each in
+demo.connected.ts. Zero, missing, duplicate, extra or unrelated identities,
+runner errors and nonzero subprocess exits all fail the collection gate.
+The original JUnit execution gate and independent database verifier remain
+separate requirements.
+
+The connected config now selects a JSON reporter for collection and both JSON
+and JUnit for execution, with files inside the owned directory. Runner
+diagnostics cover fixed categories NO_TESTS, CONFIG_LOAD, MODULE_IMPORT,
+INVALID_DECLARATION, BROWSER_LAUNCH and UNCLASSIFIED when corresponding
+signatures exist. Only a fixed category and an allowlisted config/spec basename
+and bounded line number may be printed. Raw error messages and stacks are
+never emitted. Absent evidence remains MISSING or INVALID. Errors before a
+reporter can initialize may leave a missing report, so their category cannot
+be established safely. Such failures retain the process exit or timeout.
+
+A synthetic module threw during test discovery using the actual installed Node
+Playwright reporter, producing a real zero-test JSON startup-error report with
+UNCLASSIFIED and NO_TESTS. This no-browser, no-network check demonstrates
+startup reporting compatibility. It is separate from handcrafted reporter
+tests. Neither result is connected execution evidence.
+
+Example sanitized output from the actual direct-Bun comparison
+
+```json
+{"command":["bun","--no-env-file","node_modules/playwright/cli.js","test","--config=playwright.connected.config.ts","--list"],"exit_code":1}
+{"category":"UNCLASSIFIED","kind":"runner_error"}
+{"category":"NO_TESTS","kind":"runner_error"}
+{"error_count":2,"kind":"runner","outcome":"ERROR"}
+{"kind":"collection","outcome":"FAIL","tests":0}
+```
+
+### Verification commands
+
+```powershell
+python .cache/atomic4-offline/run.py pytest tests/core/test_atomic7_demo_provider.py -q --tb=short
+python .cache/atomic4-offline/run.py pytest tests/core/test_atomic7_demo_provider.py tests/test_agents.py tests/test_security.py tests/test_services_conversation.py tests/test_conversation_message_ownership.py tests/api/test_conversation_authorization.py tests/api/test_auth.py tests/core/test_atomic6_security.py tests/core/test_deployment_contract.py tests/core/test_operational_observability.py tests/knowledge/test_document_service.py -q --tb=short
+python .cache/atomic4-offline/run.py pytest tests/api tests/core tests/worker tests/workflow tests/knowledge tests/agent_runtime tests/composition tests/integrations tests/tool tests/schemas tests/workspace tests/test_core.py tests/test_version.py tests/test_security.py tests/test_agents.py tests/test_services_conversation.py tests/test_conversation_message_ownership.py -q --tb=short
+python .cache/atomic4-offline/run.py frontend type-check
+python .cache/atomic4-offline/run.py frontend lint
+python .cache/atomic4-offline/run.py frontend test:e2e e2e/auth.spec.ts e2e/home.spec.ts e2e/workflow-execution.spec.ts e2e/knowledge-management.spec.ts e2e/workflow-knowledge.spec.ts --project=chromium --list
+python .cache/atomic4-offline/run.py ruff.exe check app tests cli
+python .cache/atomic4-offline/run.py ruff.exe format --check app tests cli
+python .cache/atomic4-offline/run.py ty.exe check
+backend/.venv/Scripts/ruff.exe check scripts/atomic7
+backend/.venv/Scripts/ruff.exe format --check scripts/atomic7
+git diff --check
+```
+
+The JSON collection comparison and temporary startup check used direct installed
+CLI subprocesses with allowlisted synthetic variables and bounded timeouts.
+All regression selections used the existing offline launcher with
+AGENTFORGE_ENV_FILE=none. The historical 1,045-pass Vitest remains prior evidence.
+No connected business scenario or production source was edited. Original
+evidence.py and its five persisted groups remain untouched.
+
+
+| Check | Actual result | Exit code |
+| --- | --- | --- |
+| Provider and harness | 37 passed, 54 warnings in 0.30s | 0 |
+| Exact focused selection | 272 passed, 54 warnings in 33.64s | 0 |
+| Exact broad selection | 1512 passed, 150 warnings in 52.49s | 0 |
+| Ruff | All checks passed! | 0 |
+| Ruff format | 517 files already formatted | 0 |
+| ty | Found 2 diagnostics | 0 |
+| Frontend type-check | No diagnostics | 0 |
+| Frontend lint |   0 errors and 1 warning potentially fixable with the `--fix` option. | 0 |
+| Existing collection | Total: 42 tests in 6 files | 0 |
+
+The final pytest runs had zero failures and skips. Provider/harness, focused
+and broad runs retain 54, 54 and 150 Pydantic warnings respectively. ty retained
+the two existing Workflow diagnostics. Frontend lint retained 13 warnings and
+zero errors. No frontend Vitest was rerun. Python syntax, direct script Ruff
+and formatting, and git diff --check all passed. The unchanged CI workflow
+still has 18 jobs, and the business scenarios and independent persistence
+verifier were byte-compared with HEAD.
+
+All previous report content is preserved. Final baseline matches the initial
+identity, staging is empty and final git status --short is
+
+```text
+ M backend/tests/core/test_atomic7_demo_provider.py
+ M docs/v0.13/atomic7-full-stack-integration-demo.md
+ M frontend/playwright.connected.config.ts
+ M scripts/atomic7/run.py
+```
+
+Connected Chromium execution, PostgreSQL/Redis/Celery/Provider runtime,
+application startup, Docker/WSL and commercial model calls remain NOT RUN
+locally. PR #46 and GitHub Actions were untouched. No Git write, dependency
+installation, private data access or Atomic 8 work occurred. CI #212 resolution
+requires a future authorized real CI execution.
+
+Await ChatGPT Review Fix 2 Report Review.

@@ -23,7 +23,12 @@ export default defineConfig({
   retries: 0,
   fullyParallel: false,
   forbidOnly: true,
-  reporter: collectionOnly ? "list" : [["junit", { outputFile: `${demoDir}/connected.xml` }]],
+  reporter: collectionOnly
+    ? [["json", { outputFile: demoDir ? `${demoDir}/collection.json` : undefined }]]
+    : [
+        ["junit", { outputFile: `${demoDir}/connected.xml` }],
+        ["json", { outputFile: `${demoDir}/runner.json` }],
+      ],
   use: {
     ...devices["Desktop Chrome"],
     baseURL: "http://127.0.0.1:18701",

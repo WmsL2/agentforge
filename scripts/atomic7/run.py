@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -32,6 +33,90 @@ OPT_IN = "AGENTFORGE_ATOMIC7_CONNECTED"
 WORKER = "atomic7-demo@localhost"
 TASKS = {"agentforge.knowledge.index.execute", "agentforge.workflow.execute"}
 UV = ["uv", "run", "--no-sync"]
+
+
+def playwright_command(*, collection=False):
+    command = [
+        "node",
+        "node_modules/playwright/cli.js",
+        "test",
+        "--config=playwright.connected.config.ts",
+    ]
+    return command + (["--list"] if collection else [])
+
+
+def runner_report(path, *, collection=False):
+    try:
+        if path.stat().st_size > 2 * 1024 * 1024:
+            raise ValueError
+        report = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(report, dict) or not isinstance(report.get("errors"), list):
+            raise TypeError
+        suites = report.get("suites")
+        if not isinstance(suites, list):
+            raise TypeError
+    except (OSError, ValueError, TypeError):
+        diagnostic("runner", outcome="MISSING" if not path.exists() else "INVALID")
+        raise ValueError("Runner report unavailable") from None
+
+    errors = list(report["errors"])
+    identities = []
+
+    def visit(suite, depth=0):
+        if not isinstance(suite, dict) or depth > 10:
+            raise ValueError("Invalid runner suite")
+        for spec in suite.get("specs", []):
+            identities.append((spec.get("file"), spec.get("title")))
+            for test in spec.get("tests", []):
+                for result in test.get("results", []):
+                    errors.extend(result.get("errors", []))
+        for child in suite.get("suites", []):
+            visit(child, depth + 1)
+
+    for suite in suites:
+        visit(suite)
+    for error in errors[:8]:
+        if not isinstance(error, dict):
+            raise TypeError("Invalid runner error")
+        # Only recognized error signatures become categories. Never emit the message.
+        message = error.get("message", "")
+        category = "UNCLASSIFIED"
+        if isinstance(message, str):
+            patterns = (
+                ("NO_TESTS", r"^Error: No tests found"),
+                (
+                    "INVALID_DECLARATION",
+                    r"Playwright Test did not expect test\.(?:describe|beforeAll|afterAll|beforeEach|afterEach|use|skip|only)",
+                ),
+                ("BROWSER_LAUNCH", r"browserType\.launch:"),
+                ("CONFIG_LOAD", r"Error (?:while reading|loading) config"),
+                (
+                    "MODULE_IMPORT",
+                    r"(?:Cannot find module|Cannot find package|Module not found|Transform failed|SyntaxError:)",
+                ),
+            )
+            category = next(
+                (name for name, pattern in patterns if re.search(pattern, message)),
+                category,
+            )
+        fields = {"category": category}
+        location = error.get("location")
+        if isinstance(location, dict):
+            name = str(location.get("file", "")).replace("\\", "/").rsplit("/", 1)[-1]
+            if name in {SPEC, "playwright.connected.config.ts"}:
+                fields["source"] = name
+                line = location.get("line")
+                if type(line) is int and 1 <= line <= 100000:
+                    fields["line"] = line
+        diagnostic("runner_error", **fields)
+    diagnostic("runner", outcome="ERROR" if errors else "READ", error_count=len(errors))
+    if collection:
+        expected = Counter({(SPEC, name): 1 for name in SCENARIOS})
+        if errors or Counter(identities) != expected:
+            diagnostic("collection", outcome="FAIL", tests=len(identities))
+            raise ValueError("Connected collection gate failed")
+        diagnostic("collection", outcome="PASS", tests=len(identities))
+    return not errors
 
 
 def require_identity(env):
@@ -68,6 +153,7 @@ PHASES = (
     "Provider",
     "Next.js proxy",
     "registered Worker tasks",
+    "connected collection",
     "connected Chromium",
     "persisted scenario evidence",
 )
@@ -284,16 +370,34 @@ class Processes:
             diagnostic("phase", name=name, outcome="TIMEOUT")
             self.inspect_evidence(name, complete=False)
             raise
-        diagnostic(
-            "phase", name=name, outcome="PASS" if code == 0 else "FAIL", exit_code=code
-        )
-        self.inspect_evidence(name, complete=code == 0)
         if code != 0:
+            diagnostic("phase", name=name, outcome="FAIL", exit_code=code)
+            self.inspect_evidence(name, complete=False)
             raise ValueError(f"{name} failed")
+        try:
+            self.inspect_evidence(name, complete=True)
+        except (ValueError, TypeError):
+            diagnostic("phase", name=name, outcome="EVIDENCE_FAIL", exit_code=code)
+            raise
+        diagnostic("phase", name=name, outcome="PASS", exit_code=code)
 
     def inspect_evidence(self, name, *, complete):
         directory = Path(self.env["ATOMIC7_DEMO_DIR"])
-        if name == "connected Chromium":
+        if name in {"connected Chromium", "connected collection"}:
+            collection = name == "connected collection"
+            try:
+                valid_runner = runner_report(
+                    directory / ("collection.json" if collection else "runner.json"),
+                    collection=collection,
+                )
+            except (ValueError, TypeError):
+                if complete:
+                    raise
+            else:
+                if complete and not valid_runner:
+                    raise ValueError("Playwright runner reported errors")
+            if collection:
+                return
             if complete:
                 verify_junit(directory / "connected.xml")
             else:
@@ -441,17 +545,12 @@ def main():
             )
             task("registered Worker tasks", UV + evidence + ["worker"], timeout=45)
             task(
-                "connected Chromium",
-                [
-                    "bun",
-                    "--no-env-file",
-                    "node_modules/playwright/cli.js",
-                    "test",
-                    "--config=playwright.connected.config.ts",
-                ],
+                "connected collection",
+                playwright_command(collection=True),
                 FRONTEND,
-                320,
+                45,
             )
+            task("connected Chromium", playwright_command(), FRONTEND, 320)
             task("persisted scenario evidence", UV + evidence + ["verify"])
             print("Connected Chromium gate and persisted scenario evidence passed.")
         finally:

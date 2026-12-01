@@ -252,3 +252,116 @@ def test_persistence_and_provider_categories_are_sanitized(tmp_path, capsys):
     output = capsys.readouterr().out
     assert "synthetic-secret" not in output and "private" not in output
     assert json.loads(output.splitlines()[-1]) == {"kind": "provider", "outcome": "INCOMPLETE"}
+
+
+@pytest.mark.parametrize("variant", ["pass", "missing", "unexpected", "runner_error"])
+def test_collection_exact_scenarios(tmp_path, capsys, variant):
+    specs = [
+        {"file": HARNESS["SPEC"], "title": name, "tests": []}
+        for name in sorted(HARNESS["SCENARIOS"])
+    ]
+    errors = []
+    if variant == "missing":
+        specs.pop()
+    elif variant == "unexpected":
+        specs.append({"file": HARNESS["SPEC"], "title": "unrelated", "tests": []})
+    elif variant == "runner_error":
+        errors = [{"message": "Error: No tests found synthetic-secret"}]
+        specs = []
+    report = tmp_path / "collection.json"
+    report.write_text(json.dumps({"errors": errors, "suites": [{"specs": specs}]}))
+    if variant == "pass":
+        assert HARNESS["runner_report"](report, collection=True)
+    else:
+        with pytest.raises(ValueError):
+            HARNESS["runner_report"](report, collection=True)
+    output = capsys.readouterr().out
+    assert "synthetic-secret" not in output
+    assert json.loads(output.splitlines()[-1])["outcome"] == (
+        "PASS" if variant == "pass" else "FAIL"
+    )
+
+
+@pytest.mark.parametrize(
+    "message,category",
+    [
+        ("Error: No tests found", "NO_TESTS"),
+        ("Error loading config synthetic-secret", "CONFIG_LOAD"),
+        ("Cannot find module synthetic-secret", "MODULE_IMPORT"),
+        (
+            "Playwright Test did not expect test.describe.configure() to be called here",
+            "INVALID_DECLARATION",
+        ),
+        ("browserType.launch: synthetic-secret", "BROWSER_LAUNCH"),
+        ("synthetic-secret unrecognized", "UNCLASSIFIED"),
+    ],
+)
+def test_runner_errors_emit_only_safe_identity(tmp_path, capsys, message, category):
+    report = tmp_path / "runner.json"
+    report.write_text(
+        json.dumps(
+            {
+                "errors": [
+                    {
+                        "message": message,
+                        "stack": "synthetic-secret",
+                        "location": {"file": "/private/playwright.connected.config.ts", "line": 7},
+                    }
+                ],
+                "suites": [],
+            }
+        )
+    )
+    assert not HARNESS["runner_report"](report)
+    records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert records[0] == {
+        "kind": "runner_error",
+        "category": category,
+        "source": "playwright.connected.config.ts",
+        "line": 7,
+    }
+    assert "synthetic-secret" not in json.dumps(records)
+    assert "/private" not in json.dumps(records)
+
+
+def test_collection_and_execution_use_same_installed_node_cli():
+    execute = HARNESS["playwright_command"]()
+    assert execute == [
+        "node",
+        "node_modules/playwright/cli.js",
+        "test",
+        "--config=playwright.connected.config.ts",
+    ]
+    assert HARNESS["playwright_command"](collection=True) == [*execute, "--list"]
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+def test_runner_report_missing_and_malformed_fail_closed(tmp_path, capsys, malformed):
+    report = tmp_path / "runner.json"
+    if malformed:
+        report.write_text("synthetic-secret invalid json")
+    with pytest.raises(ValueError):
+        HARNESS["runner_report"](report, collection=True)
+    record = json.loads(capsys.readouterr().out)
+    assert record == {"kind": "runner", "outcome": "INVALID" if malformed else "MISSING"}
+
+
+def test_nonzero_collection_fails_even_with_exact_discovery(tmp_path, monkeypatch, capsys):
+    from unittest.mock import Mock
+
+    specs = [
+        {"file": HARNESS["SPEC"], "title": name, "tests": []}
+        for name in sorted(HARNESS["SCENARIOS"])
+    ]
+    (tmp_path / "collection.json").write_text(
+        json.dumps({"errors": [], "suites": [{"specs": specs}]})
+    )
+    child = Mock()
+    child.wait.return_value = 9
+    monkeypatch.setattr(HARNESS["subprocess"], "Popen", Mock(return_value=child))
+    process = HARNESS["Processes"]({"ATOMIC7_DEMO_DIR": str(tmp_path)})
+    with pytest.raises(ValueError):
+        process.check("connected collection", ["node"], tmp_path, 1)
+    output = capsys.readouterr().out
+    assert '"exit_code": 9' in output
+    assert '"outcome": "FAIL"' in output
