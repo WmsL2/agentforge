@@ -2,7 +2,7 @@ import { expect, test, type APIResponse, type Browser, type Page, type Response 
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-const baseURL = "http://127.0.0.1:18701";
+const baseURL = "http://localhost:18701";
 const content = "Grass carp growth is related to body length and body weight.";
 const answer = "Grounded grass carp answer.";
 const question = "What supports grass carp growth?";

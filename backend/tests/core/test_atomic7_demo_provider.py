@@ -112,6 +112,10 @@ def test_harness_environment_exclusively_uses_test_targets(tmp_path):
     assert env["CELERY_RESULT_BACKEND"].endswith("/14")
     assert env["REDIS_DB"] == "12"
     assert env["OPENAI_API_KEY"] == ""
+    assert HARNESS["FRONTEND_URL"] == "http://localhost:18701"
+    assert env["NEXT_PUBLIC_SITE_URL"] == HARNESS["FRONTEND_URL"]
+    assert json.loads(env["CORS_ORIGINS"]) == [HARNESS["FRONTEND_URL"]]
+    assert env["BACKEND_URL"] == env["NEXT_PUBLIC_API_URL"] == "http://127.0.0.1:18702"
     assert "HTTPS_PROXY" not in env
     assert Path(env["MEDIA_DIR"]).parent == tmp_path
     source["POSTGRES_PORT"] = "5432"
@@ -468,3 +472,185 @@ def test_api_readiness_is_not_a_login_document(monkeypatch, capsys):
     assert not HARNESS["login_page_ready"]()
     response.read1.assert_not_called()
     assert json.loads(capsys.readouterr().out)["outcome"] == "INVALID_HTML"
+
+
+def test_connected_frontend_boundary_and_business_body():
+    config = (ROOT / "frontend/playwright.connected.config.ts").read_text()
+    scenario = (ROOT / "frontend/e2e-connected/demo.connected.ts").read_text()
+    assert 'baseURL: "http://localhost:18701"' in config
+    assert 'NEXT_PUBLIC_SITE_URL !== "http://localhost:18701"' in config
+    assert 'const baseURL = "http://localhost:18701"' in scenario
+    assert "expect(destination.origin).toBe(baseURL)" in scenario
+    assert "cookie.httpOnly" in scenario
+    assert HARNESS["frontend_command"]() == [
+        "node",
+        "node_modules/next/dist/bin/next",
+        "dev",
+        "--hostname",
+        "localhost",
+        "--port",
+        "18701",
+    ]
+
+
+@pytest.mark.parametrize("families", [("v4",), ("v6",), ("v4", "v6")])
+def test_frontend_preflight_resolves_and_binds_loopback(monkeypatch, capsys, families):
+    import socket
+    from unittest.mock import Mock
+
+    addresses = {
+        "v4": (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", 18701)),
+        "v6": (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("::1", 18701, 0, 0)),
+    }
+    resolve = Mock(return_value=[addresses[f] for f in families] * 2)
+    monkeypatch.setattr(HARNESS["socket"], "getaddrinfo", resolve)
+    handles = []
+
+    def create(family, kind):
+        handle = Mock()
+        handle.__enter__ = Mock(return_value=handle)
+        handle.__exit__ = Mock(return_value=False)
+        handles.append((family, kind, handle))
+        return handle
+
+    monkeypatch.setattr(HARNESS["socket"], "socket", create)
+    HARNESS["frontend_port_preflight"]()
+    resolve.assert_called_once_with(
+        "localhost", 18701, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP
+    )
+    assert len(handles) == len(families)
+    for (family, kind, handle), key in zip(handles, families, strict=True):
+        assert family == addresses[key][0] and kind == socket.SOCK_STREAM
+        handle.bind.assert_called_once_with(addresses[key][4])
+        handle.connect.assert_not_called()
+        handle.__exit__.assert_called_once()
+        if key == "v6":
+            handle.setsockopt.assert_called_once_with(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+    assert '"outcome": "AVAILABLE"' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("address", ["0.0.0.0", "192.0.2.1", "::", "::ffff:192.0.2.1", "invalid"])
+def test_frontend_preflight_rejects_nonloopback_before_binding(monkeypatch, address):
+    import socket
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(
+        HARNESS["socket"],
+        "getaddrinfo",
+        Mock(
+            return_value=[
+                (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", 18701)),
+                (
+                    socket.AF_INET6 if ":" in address else socket.AF_INET,
+                    socket.SOCK_STREAM,
+                    socket.IPPROTO_TCP,
+                    "",
+                    (address, 18701),
+                ),
+            ]
+        ),
+    )
+    create = Mock()
+    monkeypatch.setattr(HARNESS["socket"], "socket", create)
+    with pytest.raises(ValueError):
+        HARNESS["frontend_port_preflight"]()
+    create.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "mode", ["occupied", "unsupported", "all_unsupported", "uncheckable", "empty"]
+)
+def test_frontend_preflight_fails_closed_and_distinguishes_families(monkeypatch, capsys, mode):
+    import errno
+    import socket
+    from unittest.mock import Mock
+
+    records = [
+        (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", 18701)),
+        (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("::1", 18701, 0, 0)),
+    ]
+    monkeypatch.setattr(
+        HARNESS["socket"], "getaddrinfo", Mock(return_value=[] if mode == "empty" else records)
+    )
+    handles = []
+
+    def create(family, kind):
+        if mode == "all_unsupported" or (mode == "unsupported" and family == socket.AF_INET6):
+            raise OSError(errno.EAFNOSUPPORT, "synthetic-secret")
+        h = Mock()
+        h.__enter__ = Mock(return_value=h)
+        h.__exit__ = Mock(return_value=False)
+        handles.append(h)
+        if family == socket.AF_INET6 and mode in {"occupied", "uncheckable"}:
+            h.bind.side_effect = OSError(
+                errno.EADDRINUSE if mode == "occupied" else errno.EACCES, "synthetic-secret"
+            )
+        return h
+
+    monkeypatch.setattr(HARNESS["socket"], "socket", create)
+    if mode == "unsupported":
+        HARNESS["frontend_port_preflight"]()
+    else:
+        with pytest.raises(ValueError):
+            HARNESS["frontend_port_preflight"]()
+    output = capsys.readouterr().out
+    assert "synthetic-secret" not in output
+    if mode == "occupied":
+        assert '"outcome": "OCCUPIED"' in output
+    elif mode in {"unsupported", "all_unsupported"}:
+        assert '"outcome": "UNAVAILABLE_FAMILY"' in output
+    elif mode == "uncheckable":
+        assert '"outcome": "UNCHECKABLE"' in output
+    for handle in handles:
+        handle.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "location,category",
+    [
+        ("/login", "KNOWN_LOOPBACK"),
+        ("/en/login", "KNOWN_LOOPBACK"),
+        ("http://127.0.0.1:18701/login", "KNOWN_LOOPBACK"),
+        ("http://[::1]:18701/pl/login", "KNOWN_LOOPBACK"),
+        ("//localhost:18701/login", "KNOWN_LOOPBACK"),
+        ("/private/synthetic-secret", "UNKNOWN_ROUTE"),
+        ("https://outside.invalid/synthetic-secret", "EXTERNAL"),
+        ("http://localhost:18702/login", "UNEXPECTED_PORT"),
+        ("https://localhost:18701/login", "UNEXPECTED_SCHEME"),
+        ("http://synthetic-secret@localhost:18701/login", "SENSITIVE_LOCATION"),
+        ("/login?token=synthetic-secret", "SENSITIVE_LOCATION"),
+        ("/login#synthetic-secret", "SENSITIVE_LOCATION"),
+        ("http://[synthetic-secret/login", "MALFORMED"),
+        ("http://localhost:invalid/login", "MALFORMED"),
+        ("/login\nsynthetic-secret", "MALFORMED"),
+        ("/\\synthetic-secret", "MALFORMED"),
+        ("/" + "synthetic-secret" * 200, "OVERSIZED"),
+        (None, "MISSING"),
+        ("", "MALFORMED"),
+    ],
+)
+def test_redirect_diagnostics_are_bounded_and_never_follow(monkeypatch, capsys, location, category):
+    from unittest.mock import Mock
+    from urllib.error import HTTPError
+
+    headers = {} if location is None else {"Location": location}
+    opener = Mock()
+    opener.open.side_effect = HTTPError("synthetic-secret", 307, "synthetic-secret", headers, None)
+    monkeypatch.setitem(
+        HARNESS["login_page_ready"].__globals__, "build_opener", Mock(return_value=opener)
+    )
+    assert not HARNESS["login_page_ready"]()
+    opener.open.assert_called_once_with("http://localhost:18701/login", timeout=5)
+    output = capsys.readouterr().out
+    record = json.loads(output)
+    assert record["status"] == 307 and record["outcome"] == "HTTP_REJECTED"
+    assert record["location_category"] == category
+    assert record["location_present"] == (location is not None)
+    assert "synthetic-secret" not in output and "http://" not in output and "https://" not in output
+    if location == "/en/login":
+        assert record["route"] == "/en/login"
+        assert record["origin_relation"] == "SAME_ORIGIN" and record["path_changed"]
+    elif location == "http://127.0.0.1:18701/login":
+        assert record["origin"] == "LOOPBACK_IPV4"
+        assert record["origin_relation"] == "DIFFERENT_ORIGIN" and record["host_changed"]
+    assert HARNESS["NoRedirect"]().redirect_request(None, None, None, None, None) is None

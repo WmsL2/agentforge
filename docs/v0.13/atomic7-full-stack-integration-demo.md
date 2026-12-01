@@ -594,3 +594,288 @@ dependency installation, private data access or Atomic 8 work occurred.
 CI #213 resolution remains pending future authorized CI execution.
 
 Await ChatGPT Review Fix 3 Report Review.
+
+## Review Fix 4 — Hostname Redirect Investigation and Frontend Origin Consistency
+
+### Baseline and CI #214
+
+The initial clean branch was review/v013-atomic7-full-stack-integration-demo,
+HEAD 1d3473ecfb7678b83f756c7f73798009f5d72cf8, tree
+bb83bc3bb90dc969f7f95aebae8d9a59f4a3a9f5. Local main was
+b2b4f369009a779725cbe17ee83e64d14d6b5163 and peeled v0.12.0 was
+6e4cca6bc188d829bc09431080b08ad86e37f3fb. Staging was empty.
+
+The maintainer supplied verified CI #214 results: the run failed with 16 jobs
+succeeded, one connected job failed and one Docker job skipped. The connected
+job passed database/Redis isolation, migrations, migration head/accounts,
+Provider, FastAPI and Next.js proxy readiness. Login readiness then received
+124 HTTP 307 responses and exhausted its 65-second phase. Worker registration
+verification, connected collection, Chromium and independent persistence
+verification were not reached. Location was not retained. This is not evidence
+that CI #213 had the same cause or that repeated independent probes themselves
+prove a redirect loop.
+
+[CI #214](https://github.com/WmsL2/agentforge/actions/runs/46590160704)
+[Connected job](https://github.com/WmsL2/agentforge/actions/runs/46590160704/job/142445756176)
+
+### Phase A source findings
+
+The default locale is en, localePrefix is as-needed and localeDetection is
+false. Installed next-intl rewrites /login to /en/login internally and redirects
+the explicit default-locale prefix back to /login. NextResponse.redirect defaults
+to 307. Installed NextURL normalizes matching loopback IP URL hostnames to
+localhost. Next.js compares middleware rewrite origins with initUrl and can
+proxy an absolute rewrite when those origins differ. The login page/layouts did
+not contain a matching initial HTTP authentication redirect. NEXT_PUBLIC_SITE_URL
+is used for site metadata in the inspected path.
+
+Existing frontend CI uses bun run dev, next dev -p 3000 and localhost:3000.
+Its curl --fail --silent login check accepts ordinary 307 responses and therefore
+does not independently establish a 200 HTML login document. The connected
+harness used the installed Node CLI with an explicit 127.0.0.1 listener, port
+18701 and the same IP frontend origin. These are source facts, not proof of the
+Linux CI execution path.
+
+### Phase B actual Windows investigation
+
+Explicit authorization permitted frontend-only runtime diagnosis. Committed
+frontend source was exported outside the repository, excluding dotenv, existing
+.next, media and data. Installed dependencies were copied independently:
+45,845 files, 682,234,627 bytes, with zero source reparse entries. No dependency
+symlink, junction or hard link was reused. The environment used synthetic
+settings, temporary home/cache locations and NEXT_TELEMETRY_DISABLED=1. Backend
+target ports were reserved without listening. A Node network guard refused
+non-allowlisted connections; each instance recorded one blocked network operation.
+No unrestricted service logs, HTML, environment or raw Location were emitted.
+
+Actual versions: Node v22.13.0, Bun 1.3.14, Next.js 15.5.23, next-intl 3.26.5.
+Windows Job Objects owned the suspended-before-assignment processes and all
+descendants. The initial sandbox attempt exited with EPERM before listening;
+a version-only child-process probe established the sandbox restriction. After
+automatic approval recovered from a temporary review-service quota failure,
+approved elevated execution completed the isolated diagnosis.
+
+Both actual invocations used Node, not the Bun package-script runtime:
+
+```text
+node node_modules/next/dist/bin/next dev --hostname 127.0.0.1 --port 18701
+node node_modules/next/dist/bin/next dev --hostname localhost --port 18701
+```
+
+The synthetic site URL matched the configured listener hostname in each profile.
+All table entries used port 18701; L means http://localhost:18701/login.
+
+| Listener configuration | Request hostname | Route | Status | Location | Login HTML |
+| --- | --- | --- | --- | --- | --- |
+| 127.0.0.1 | 127.0.0.1 | /login | 307 | absolute L | No |
+| 127.0.0.1 | 127.0.0.1 | /en/login | 307 | absolute L | No |
+| 127.0.0.1 | 127.0.0.1 | /pl/login | 500 | absent | No |
+| 127.0.0.1 | localhost | /login | 307 | absolute L | No |
+| 127.0.0.1 | localhost | /en/login | 307 | absolute L | No |
+| 127.0.0.1 | localhost | /pl/login | 500 | absent | No |
+| localhost | localhost | /login | 200 | absent | Yes |
+| localhost | localhost | /en/login | 307 | relative /login | No |
+| localhost | localhost | /pl/login | 200 | absent | Yes |
+| localhost | 127.0.0.1 | /login | 200 | absent | Yes |
+| localhost | 127.0.0.1 | /en/login | 307 | relative /login | No |
+| localhost | 127.0.0.1 | /pl/login | 200 | absent | Yes |
+
+The original /login chain changed origin from 127.0.0.1 to localhost, then the
+localhost /login redirected to itself. Repeated URL detection stopped after two
+redirects, within the five-hop limit. The consistent localhost /en/login chain
+redirected once to /login, ending at verified 200 login HTML. No credentials or
+cookies were transmitted. Diagnostic permission to inspect these enumerated
+cross-loopback origins did not authorize following them in real readiness.
+
+localhost resolved to 127.0.0.1 and ::1. Normal requests in both instances used
+an IPv4 socket. Controlled requests with localhost Host over 127.0.0.1 returned
+307 in the IP profile and 200 in the localhost profile. Forced ::1 connections
+were refused in both profiles, a binding result rather than an HTTP routing
+result. Controlled Host comparisons were not browser-origin tests.
+
+Actual internal HTTP requests to /en/login and /pl/login were observed in the
+IP profile, supporting the source-derived normalization/rewrite/proxy path.
+Repeated /pl/login internal proxy requests accompanied the 500 responses;
+the final 500 exception was not separately attributed. Local hostname-related
+redirect mechanism: CONFIRMED. The alternative changed listener hostname and
+site URL and reused temporary compilation cache; it was not a strict
+single-variable experiment. A package-script comparison was NOT RUN because
+the two Node profiles already established the local configuration difference.
+Windows evidence does not prove identical Linux internal branches. Linux CI
+exact root cause: UNCONFIRMED. Actual CI resolution: PENDING.
+
+### Approved RF-07 implementation
+
+Only the connected frontend boundary is now http://localhost:18701. The installed
+Node CLI listens with --hostname localhost and keeps port 18701. CORS_ORIGINS
+and NEXT_PUBLIC_SITE_URL remain derived from FRONTEND_URL. Login readiness,
+the connected runtime gate, Playwright baseURL and browser contexts use that
+same origin. Exact navigation origin/path checks, relative authenticated /api
+requests, real form submission and HttpOnly cookie verification are retained.
+COOKIE_SECURE=false remains specific to the isolated HTTP profile.
+
+FastAPI 127.0.0.1:18702, Provider 127.0.0.1:18703, PostgreSQL 127.0.0.1:18704,
+Redis 127.0.0.1:18705, logical DBs, database identity, Worker ownership,
+synthetic credentials and the Node Playwright launcher are unchanged. The
+scenario file was byte-compared against HEAD with only its frontend origin
+replacement permitted; all business assertions are unchanged. The three
+scenario identities, five persistence groups, Provider protocol/counters,
+collection/JUnit gates, zero retries and 18-job CI workflow are preserved.
+
+### IPv4/IPv6 preflight and redirect diagnostics
+
+Frontend preflight resolves localhost through platform getaddrinfo for TCP.
+It validates the entire result set before binding, rejects non-loopback results,
+deduplicates IPv4/IPv6 socket addresses and holds successful checks until the
+preflight finishes. IPv6 checks explicitly use IPV6_V6ONLY. It never connects
+to an existing listener or binds a wildcard. EAFNOSUPPORT/EPROTONOSUPPORT emit
+UNAVAILABLE_FAMILY and require another usable address. EADDRINUSE emits
+OCCUPIED and fails; other unsafe checks emit UNCHECKABLE and fail. Empty or
+unusable resolution fails. Backend and Provider IPv4 bind checks are unchanged.
+Preflight does not reserve the port through startup or assume Node and Python
+choose the same family; bounded child checks and actual HTTP readiness remain
+necessary. No hosts-file, global DNS or global IPv6 change is involved.
+
+NoRedirect remains in effect. Login readiness still requires 200, the exact
+frontend URL, text/html, the English heading, email/password fields and submit
+button, with the existing size and time bounds. A 307 is always rejected.
+Redirect Location classification is capped at 2,048 characters and emits only
+fixed categories, synthetic origin labels, allowlisted routes and change flags.
+Missing, malformed, oversized, external, unexpected-port/scheme, userinfo,
+query and fragment cases are safely classified without emitting raw values.
+Unknown routes become OTHER. Redirects are never automatically followed.
+
+### Offline verification
+
+All regression selections use python .cache/atomic4-offline/run.py with the
+established synthetic environment. The first pre-fix selected run reproduced
+33 failures, 54 deselections and 56 warnings; one environment test had a pytest
+temporary-directory access error. A subsequent sandbox attempt after correction
+had 48 passes, 40 fixture errors and 56 warnings from temporary-directory access.
+Dedicated --basetemp paths and approved elevated execution removed that execution
+blocker. These failed attempts are not reported as passing regression runs.
+
+Final commands (temporary paths affect storage only; test selections match RF3):
+
+```powershell
+python .cache/atomic4-offline/run.py pytest tests/core/test_atomic7_demo_provider.py -q --tb=short --basetemp=D:/agent_project/agentforge/.cache/atomic4-offline/rf4-provider-temp
+python .cache/atomic4-offline/run.py pytest tests/core/test_atomic7_demo_provider.py tests/test_agents.py tests/test_security.py tests/test_services_conversation.py tests/test_conversation_message_ownership.py tests/api/test_conversation_authorization.py tests/api/test_auth.py tests/core/test_atomic6_security.py tests/core/test_deployment_contract.py tests/core/test_operational_observability.py tests/knowledge/test_document_service.py -q --tb=short --basetemp=D:/agent_project/agentforge/.cache/atomic4-offline/rf4-focus-temp
+python .cache/atomic4-offline/run.py pytest tests/api tests/core tests/worker tests/workflow tests/knowledge tests/agent_runtime tests/composition tests/integrations tests/tool tests/schemas tests/workspace tests/test_core.py tests/test_version.py tests/test_security.py tests/test_agents.py tests/test_services_conversation.py tests/test_conversation_message_ownership.py -q --tb=short --basetemp=D:/agent_project/agentforge/.cache/atomic4-offline/rf4-broad-temp
+python .cache/atomic4-offline/run.py frontend type-check
+python .cache/atomic4-offline/run.py frontend lint
+python .cache/atomic4-offline/run.py frontend test:run
+python .cache/atomic4-offline/run.py frontend test:e2e e2e/auth.spec.ts e2e/home.spec.ts e2e/workflow-execution.spec.ts e2e/knowledge-management.spec.ts e2e/workflow-knowledge.spec.ts --project=chromium --list
+python .cache/atomic4-offline/run.py ruff.exe check app tests cli
+python .cache/atomic4-offline/run.py ruff.exe format --check app tests cli
+python .cache/atomic4-offline/run.py ty.exe check
+backend/.venv/Scripts/ruff.exe check scripts/atomic7
+backend/.venv/Scripts/ruff.exe format --check scripts/atomic7
+git diff --check
+```
+
+Connected collection separately executed the actual playwright_command with
+the synthetic environment and an owned temporary agentforge-atomic7 directory:
+
+```text
+node node_modules/playwright/cli.js test --config=playwright.connected.config.ts --list
+```
+
+| Check | Actual final result | Exit |
+| --- | --- | --- |
+| Atomic 7 Provider/harness | 88 passed, 54 warnings | 0 |
+| Exact previous focused selection | 323 passed, 54 warnings | 0 |
+| Exact previous broad selection | 1563 passed, 150 warnings | 0 |
+| Connected Node collection | 3 exact identities, zero runner errors | 0 |
+| Existing Playwright collection | 42 tests in 6 files | 0 |
+| Frontend type-check | No diagnostics | 0 |
+| Frontend lint | 0 errors, 13 warnings | 0 |
+| Full frontend Vitest | 42 files, 1045 tests passed | 0 |
+| Ruff app/tests/cli | All checks passed | 0 |
+| Ruff format app/tests/cli | 517 files already formatted | 0 |
+| Ruff scripts/atomic7 | All checks passed | 0 |
+| Ruff format scripts/atomic7 | 2 files already formatted | 0 |
+| ty | 2 existing Workflow warning diagnostics | 0 |
+| Python syntax | Scripts and changed test parsed successfully | 0 |
+| git diff --check | No whitespace errors | 0 |
+
+Final pytest and Vitest selections had zero failures/errors/skips. Backend
+warnings concern Pydantic deprecation. ty retains pending_node_id and optional
+lease-comparison warnings in unchanged Workflow code. Frontend retains the
+Vite CJS deprecation notice and existing component/query diagnostics; lint
+retains 13 warnings. Tests cover frontend/CORS/site/backend identities,
+IPv4/IPv6 and mixed resolution, non-loopback rejection before binding,
+unsupported-family versus occupied/uncheckable ports, sanitized Location
+classification and continued rejection of 307. Existing login HTML, execution,
+collection and persistence gate tests remain enabled.
+
+### Corrected frontend-only runtime and closeout
+
+The corrected Windows verification exported the exact committed frontend,
+overlaid only the authorized connected config/scenario changes, and copied
+installed dependencies independently (45,845 files, 682,234,647 bytes, zero
+reparse entries). It started with no .next cache or dotenv files, using the
+actual frontend_command() and environment() synthetic settings. The same
+Node/Bun/Next.js/next-intl versions listed above were observed. Ports 18702 and
+18703 were reserved without listeners; network protection recorded one denied
+operation and did not permit non-allowlisted connections.
+
+Actual frontend_port_preflight() resolved localhost to 127.0.0.1 and ::1 and
+successfully checked both families. netstat plus IsProcessInJob verified that
+the listener was 127.0.0.1:18701, PID 12808, inside the owned Job Object.
+The Node CLI owner PID was 13048. This does not assume Python and Node choose
+the same address family, and no wildcard listener was used.
+
+| Corrected fresh-cache check | Actual result |
+| --- | --- |
+| GET http://localhost:18701/login | 200, text/html, no Location, expected English login form |
+| Actual login_page_ready() | READY, status 200, one invocation, exact URL and all identity checks passed |
+| GET /en/login without following | 307, relative /login, same frontend origin |
+
+The initial /login HTTP request allowed cold compilation with a bounded
+60-second socket timeout and 1 MiB body limit. The actual unchanged five-second
+readiness predicate then ran once after that request completed. No automatic
+HTTP retries, redirects or credential submissions were used. This is not a
+measurement of the full connected 65-second startup loop. The diagnostic helper
+is anchored to the readiness /login URL; the /en/login routing result above
+uses the actual requested route and observed relative destination.
+
+An earlier verification attempt already passed /login and actual readiness,
+but its auxiliary report emitter raised TypeError on a duplicate route field
+while recording /en/login. That attempt was cleaned up and is not counted as
+a complete runtime PASS. The corrected auxiliary script was rerun with another
+fresh source/dependency/cache copy and completed all checks with exit 0.
+
+Both implementation-verification Job Objects were terminated, owner processes
+waited for exit, IPv4/IPv6 port 18701 connections confirmed closed, backend
+reservations released, and only the verified owned temporary directories were
+removed. The final runtime reported PASS and its directory removal was verified.
+The connected collection temporary directory was also removed. Ignored offline
+launcher reports remain as local verification evidence.
+
+Exactly these six tracked paths changed, all unstaged:
+
+```text
+ M backend/tests/core/test_atomic7_demo_provider.py
+ M docs/demo.md
+ M docs/v0.13/atomic7-full-stack-integration-demo.md
+ M frontend/e2e-connected/demo.connected.ts
+ M frontend/playwright.connected.config.ts
+ M scripts/atomic7/run.py
+```
+
+Final branch, HEAD, HEAD tree, main and historical tag match the initial
+identity above. Staging is empty and git diff --check exits 0. Previous report
+content remains an unchanged prefix. No production source, dependencies,
+lockfiles, schema, Compose or CI workflow changed. No branch operation,
+stage/commit/push, PR modification or Actions rerun occurred.
+
+Full connected harness, Chromium authentication/cookies and business execution,
+real PostgreSQL/Redis/Worker persistence evidence, Docker/WSL, commercial Provider
+calls, manual demonstration and Linux CI rerun remain NOT RUN in this task.
+The frontend-only verification started no backend/data services and accessed
+no private dotenv or actual application data. Atomic 8 is not started and
+retains the vulnerability-disposition requirement. Linux CI exact root cause
+remains UNCONFIRMED and connected CI resolution remains PENDING. Neither Final
+Source Review PASS nor Atomic 7 COMPLETE is declared.
+
+Await ChatGPT Review Fix 4 Report Review.

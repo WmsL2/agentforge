@@ -7,7 +7,7 @@ if (!collectionOnly && (
   process.env.AGENTFORGE_ATOMIC7_CONNECTED !== "1" ||
   !demoDir || !isAbsolute(demoDir) || !basename(demoDir).startsWith("agentforge-atomic7-") ||
   process.env.BACKEND_URL !== "http://127.0.0.1:18702" ||
-  process.env.NEXT_PUBLIC_SITE_URL !== "http://127.0.0.1:18701"
+  process.env.NEXT_PUBLIC_SITE_URL !== "http://localhost:18701"
 )) {
   throw new Error("Connected Playwright requires the isolated Atomic 7 harness");
 }
@@ -31,7 +31,7 @@ export default defineConfig({
       ],
   use: {
     ...devices["Desktop Chrome"],
-    baseURL: "http://127.0.0.1:18701",
+    baseURL: "http://localhost:18701",
     trace: "off",
     screenshot: "off",
     video: "off",

@@ -1,5 +1,7 @@
 """Own and verify the subprocesses of one explicitly authorized disposable demo."""
 
+import errno
+import ipaddress
 import json
 import os
 import re
@@ -10,9 +12,11 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 from collections import Counter
+from contextlib import ExitStack
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError, URLError
+from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,7 +29,7 @@ SCENARIOS = {
     "Connected explicit Workflow approval and resume",
     "Connected Agent knowledge tool and membership revocation",
 }
-FRONTEND_URL = "http://127.0.0.1:18701"
+FRONTEND_URL = "http://localhost:18701"
 BACKEND_URL = "http://127.0.0.1:18702"
 PROVIDER_URL = "http://127.0.0.1:18703"
 PG_PORT = "18704"
@@ -44,6 +48,18 @@ def playwright_command(*, collection=False):
         "--config=playwright.connected.config.ts",
     ]
     return command + (["--list"] if collection else [])
+
+
+def frontend_command():
+    return [
+        "node",
+        "node_modules/next/dist/bin/next",
+        "dev",
+        "--hostname",
+        "localhost",
+        "--port",
+        "18701",
+    ]
 
 
 def runner_report(path, *, collection=False):
@@ -192,8 +208,72 @@ class LoginIdentity(HTMLParser):
             self.heading.append(data)
 
 
+def redirect_details(location):
+    """Classify a refused redirect without emitting any untrusted URL text."""
+    details = {"location_present": location is not None}
+    if location is None:
+        return {**details, "location_category": "MISSING"}
+    if len(location) > 2048:
+        return {**details, "location_category": "OVERSIZED"}
+    if (
+        not location
+        or "\\" in location
+        or any(ord(char) <= 32 or ord(char) == 127 for char in location)
+    ):
+        return {**details, "location_category": "MALFORMED"}
+    try:
+        supplied = urlsplit(location)
+        details["location_type"] = (
+            "ABSOLUTE" if supplied.scheme or supplied.netloc else "RELATIVE"
+        )
+        target = urlsplit(urljoin(FRONTEND_URL + "/login", location))
+        port = target.port
+        if (
+            target.username is not None
+            or target.password is not None
+            or "?" in location
+            or "#" in location
+        ):
+            return {**details, "location_category": "SENSITIVE_LOCATION"}
+        if not target.hostname:
+            raise ValueError("Missing hostname")
+    except ValueError:
+        return {**details, "location_category": "MALFORMED"}
+    origins = {
+        "localhost": "FRONTEND",
+        "127.0.0.1": "LOOPBACK_IPV4",
+        "::1": "LOOPBACK_IPV6",
+    }
+    if target.hostname not in origins:
+        return {**details, "location_category": "EXTERNAL"}
+    if target.scheme != "http":
+        return {**details, "location_category": "UNEXPECTED_SCHEME"}
+    if port != 18701:
+        return {**details, "location_category": "UNEXPECTED_PORT"}
+    expected = urlsplit(FRONTEND_URL + "/login")
+    same_origin = (target.scheme, target.hostname, port) == (
+        expected.scheme,
+        expected.hostname,
+        expected.port,
+    )
+    route = (
+        target.path if target.path in {"/login", "/en/login", "/pl/login"} else "OTHER"
+    )
+    return {
+        **details,
+        "location_category": "UNKNOWN_ROUTE" if route == "OTHER" else "KNOWN_LOOPBACK",
+        "origin": origins[target.hostname],
+        "route": route,
+        "origin_relation": "SAME_ORIGIN" if same_origin else "DIFFERENT_ORIGIN",
+        "host_changed": target.hostname != expected.hostname,
+        "scheme_changed": target.scheme != expected.scheme,
+        "port_changed": port != expected.port,
+        "path_changed": target.path != expected.path,
+    }
+
+
 def login_page_ready():
-    # Default en is unprefixed and locale detection is disabled. Redirects are unnecessary.
+    # The consistent localhost profile must return the login document directly.
     url = FRONTEND_URL + "/login"
     opener = build_opener(ProxyHandler({}), NoRedirect())
     try:
@@ -248,11 +328,17 @@ def login_page_ready():
             )
             return ready
     except HTTPError as error:
+        redirect = (
+            redirect_details(error.headers.get("Location") if error.headers else None)
+            if error.code in {301, 302, 303, 307, 308}
+            else {}
+        )
         diagnostic(
             "readiness",
             phase="frontend login page",
             status=error.code,
             outcome="HTTP_REJECTED",
+            **redirect,
         )
         error.close()
         return False
@@ -469,6 +555,56 @@ def environment(source, directory):
     return env
 
 
+def frontend_port_preflight():
+    """Check every resolved localhost address without connecting to a listener."""
+    try:
+        resolved = socket.getaddrinfo(
+            "localhost", 18701, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP
+        )
+        addresses = []
+        for family, kind, protocol, _, address in resolved:
+            if (
+                family not in {socket.AF_INET, socket.AF_INET6}
+                or kind != socket.SOCK_STREAM
+                or protocol != socket.IPPROTO_TCP
+                or not ipaddress.ip_address(address[0]).is_loopback
+                or address[1] != 18701
+            ):
+                raise ValueError("Unexpected localhost resolution")
+            if (family, address) not in addresses:
+                addresses.append((family, address))
+    except (OSError, ValueError):
+        diagnostic("frontend_port", outcome="INVALID_RESOLUTION")
+        raise ValueError("Frontend localhost resolution failed") from None
+    usable = 0
+    with ExitStack() as checks:
+        for family, address in addresses:
+            label = "IPv4" if family == socket.AF_INET else "IPv6"
+            try:
+                check = checks.enter_context(socket.socket(family, socket.SOCK_STREAM))
+                if family == socket.AF_INET6:
+                    check.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                check.bind(address)
+            except OSError as error:
+                if error.errno in {errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT}:
+                    diagnostic(
+                        "frontend_port", family=label, outcome="UNAVAILABLE_FAMILY"
+                    )
+                    continue
+                diagnostic(
+                    "frontend_port",
+                    family=label,
+                    outcome="OCCUPIED"
+                    if error.errno == errno.EADDRINUSE
+                    else "UNCHECKABLE",
+                )
+                raise ValueError("Frontend loopback port preflight failed") from None
+            usable += 1
+            diagnostic("frontend_port", family=label, outcome="AVAILABLE")
+    if not usable:
+        raise ValueError("No usable localhost address family")
+
+
 def validate_workspace():
     if os.name != "posix":
         raise ValueError("Runtime harness requires a POSIX disposable environment")
@@ -480,7 +616,8 @@ def validate_workspace():
         raise ValueError(
             "Demo requires a frontend checkout without active dotenv files"
         )
-    for port in (18701, 18702, 18703):
+    frontend_port_preflight()
+    for port in (18702, 18703):
         with socket.socket() as check:
             check.bind(("127.0.0.1", port))
 
@@ -660,15 +797,7 @@ def main():
             )
             processes.start(
                 "Next.js",
-                [
-                    "node",
-                    "node_modules/next/dist/bin/next",
-                    "dev",
-                    "--hostname",
-                    "127.0.0.1",
-                    "--port",
-                    "18701",
-                ],
+                frontend_command(),
                 FRONTEND,
             )
             processes.wait(
