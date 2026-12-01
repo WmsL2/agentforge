@@ -26,7 +26,7 @@ flowchart LR
 
 ## 执行前提
 
-连接演示由专用 CI job `v013-atomic7-connected-demo-e2e` 执行。它使用已锁定的依赖、
+自动化连接验证由专用 CI job `v013-atomic7-connected-demo-e2e` 执行。它使用已锁定的依赖、
 Python 3.12、uv、Node.js、Bun、Chromium、现有 PostgreSQL/pgvector 和 Redis 镜像。
 脚本会迁移空数据库并核对修订 `0046_add_workflow_run_actor_identity`，然后创建合成账户。
 
@@ -34,7 +34,8 @@ Python 3.12、uv、Node.js、Bun、Chromium、现有 PostgreSQL/pgvector 和 Red
 Provider 分别绑定 `127.0.0.1:18702`、`127.0.0.1:18701`、`127.0.0.1:18703`。
 脚本要求一个全新的空数据库及三个空 Redis 逻辑库。现有开发 Compose 的固定容器、
 持久卷和真实 dotenv 不适合作为这一演示的目标。依赖和 Chromium 已就绪、隔离服务
-已由操作者单独启动后，可从仓库根目录执行以下与 CI 一致的入口。
+已由操作者单独启动后，可从仓库根目录执行以下与 CI 一致的自动化验证入口。
+这些命令已做静态接口审查，本轮实际运行仍为 NOT RUN。
 
 ```sh
 export AGENTFORGE_ATOMIC7_CONNECTED=1 AGENTFORGE_ENV_FILE=none ENVIRONMENT=local
@@ -55,7 +56,11 @@ HttpOnly Cookie，HTTP 测试才显式关闭 Secure。正式部署仍使用原�
 迁移、Worker 注册、浏览器还是持久化断言失败，再在同样的隔离目标检查对应界面和
 服务。浏览器轨迹、Cookie 和凭据不会作为资产上传。
 
-## 5–10 分钟面试顺序
+## 5–10 分钟人工演示计划
+
+以下是人工演示计划。现场操作需要另行授权并持续运行的隔离环境。上面的自动化
+入口会在验证完成或失败后关闭其创建的服务，因此该次调用结束后无法继续现场交互。
+本轮人工浏览器演示为 NOT RUN。
 
 | 时间 | 操作与讲解 |
 | --- | --- |
@@ -79,3 +84,16 @@ approval 和 checkpoint 时间序列。撤销成员资格后检查 Run 数量。
 
 本阶段已实现自动化定义，连接运行仍为 **NOT RUN**。只有专用 CI 的 Chromium、
 JUnit 和独立持久化断言全部执行成功后，方可将对应连接场景记录为 PASS。
+
+
+## 阅读自动化 CI 证据
+
+CI 输出结构化阶段、子进程退出码或超时、三个固定场景的结果，以及 JUnit 的
+tests、failures、errors、skipped 精确计数。Playwright 返回非零时仍尝试读取
+专用报告，缺失和无效报告会明确标记。独立持久化验证按 document_index、
+membership_revocation、explicit_workflow、tool_workflow 和 provider_protocol 分组。
+Provider 输出只含四个固定类别的计数。原始服务输出、XML 失败详情与凭据持续受抑制。
+
+单个浏览器场景 PASS 表示该测试中的断言已执行成功。全链路验收还要求 Chromium
+进程退出零、精确的三场景门禁通过，以及独立数据库验证进程与所有分组成功。
+以实际 CI 输出为准。本轮只执行了离线合成报告和无需浏览器的 reporter 验证。

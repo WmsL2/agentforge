@@ -178,3 +178,129 @@ the whitespace and newline check.
 ```
 
 Await ChatGPT Implementation Report Review.
+
+
+## Review Fix 1 — Connected Evidence and Demo Boundary
+
+Initial clean branch review/v013-atomic7-full-stack-integration-demo was at
+ee146ef80200eaaa977520d7757acb5222fec472, with review tree
+1b7d470531e545cb4696f0a7abb94c3aaad92613. Local main was
+b2b4f369009a779725cbe17ee83e64d14d6b5163 and peeled v0.12.0 was
+6e4cca6bc188d829bc09431080b08ad86e37f3fb. Staging was empty.
+
+RF-01 was a source-confirmed diagnostic limitation. Every child used DEVNULL
+and the temporary directory vanished at exit, preventing review of granular
+browser and database evidence. Raw child output stays suppressed. The harness
+now emits JSON with fixed diagnostic kinds, phase names, scenario names,
+result codes, counts and verification groups. A nonzero process exit retains
+its exit code and remains a failing harness result, even if JUnit contains
+passing tests. Timeout is explicit. A nonzero or timed-out Chromium process
+inspects the available dedicated JUnit before cleanup. Missing and malformed
+reports are marked MISSING and INVALID and cannot satisfy the success gate.
+XML failure text, stdout, stderr and stack traces are excluded from output.
+
+Persistence checks record each assertion group only after its assertions pass.
+An exception records FAIL for that group and propagates. The parent checks the
+complete group set on successful verifier exit and prints partial groups on
+failure. Provider counters are restricted to four fixed categories with bounded
+integer values. They are read from the actual fixture counter endpoint and
+exported through the verifier's temporary JSON file. The parent validates
+that file before emitting values. Temporary JSON files disappear in the
+existing cleanup. The CI console retains sanitized summaries. Process
+ownership, opt-in guards, timeouts and exact three-scenario gate are preserved.
+
+RF-02 clarifies that run.py is an automated proof entrypoint which closes its
+owned services on exit. The Chinese interview sequence is a manual plan.
+Interactive demonstration requires a separately authorized isolated environment
+that stays running. The documentation identifies UI operations and authenticated
+API setup and explains how to interpret independent JUnit and persistence
+results. Manual demonstration remains NOT RUN.
+
+### Offline evidence
+
+The installed Playwright CLI produced an actual JUnit report from three empty
+test bodies in a temporary directory. The bodies had the fixed scenario names,
+used no browser fixtures and performed no network requests. The generated
+filename, classname, scenario names and aggregate counts satisfied the existing
+strict gate. This verifies reporter parsing assumptions, with connected
+application execution still NOT RUN. The ephemeral config used testDir under
+the owned temp folder, workers=1, retries=0 and a JUnit-only reporter. The
+command was bun --no-env-file frontend/node_modules/playwright/cli.js test
+--config=<owned temporary config>, launched with allowlisted synthetic environment.
+
+Synthetic XML tests independently cover success, failed/skipped scenario
+identification, missing and malformed reports, unknown/missing/duplicate
+scenario rejection, sensitive failure payload exclusion, and child failures
+and timeouts. Additional offline seams check that persistence status is absent
+before assertions finish and that unknown Provider fields never reach output.
+
+Examples emitted by offline tests and reporter validation
+
+```json
+{"errors":0,"failures":0,"kind":"junit","outcome":"READ","skipped":0,"tests":3}
+{"kind":"scenario","name":"Connected Knowledge lifecycle","outcome":"PASS"}
+{"kind":"phase","name":"connected Chromium","outcome":"FAIL","exit_code":7}
+{"kind":"scenario","name":"Connected Knowledge lifecycle","outcome":"FAIL"}
+{"kind":"junit","outcome":"MISSING"}
+```
+
+### Verification commands
+
+```powershell
+python .cache/atomic4-offline/run.py pytest tests/core/test_atomic7_demo_provider.py -q --tb=short
+python .cache/atomic4-offline/run.py pytest tests/core/test_atomic7_demo_provider.py tests/test_agents.py tests/test_security.py tests/test_services_conversation.py tests/test_conversation_message_ownership.py tests/api/test_conversation_authorization.py tests/api/test_auth.py tests/core/test_atomic6_security.py tests/core/test_deployment_contract.py tests/core/test_operational_observability.py tests/knowledge/test_document_service.py -q --tb=short
+python .cache/atomic4-offline/run.py pytest tests/api tests/core tests/worker tests/workflow tests/knowledge tests/agent_runtime tests/composition tests/integrations tests/tool tests/schemas tests/workspace tests/test_core.py tests/test_version.py tests/test_security.py tests/test_agents.py tests/test_services_conversation.py tests/test_conversation_message_ownership.py -q --tb=short
+python .cache/atomic4-offline/run.py ruff.exe check app tests cli
+python .cache/atomic4-offline/run.py ruff.exe format --check app tests cli
+python .cache/atomic4-offline/run.py ty.exe check
+backend/.venv/Scripts/ruff.exe check scripts/atomic7
+backend/.venv/Scripts/ruff.exe format --check scripts/atomic7
+git diff --check
+```
+
+All pytest runs use the existing launcher, synthetic settings and
+AGENTFORGE_ENV_FILE=none. Historical 1,045-pass Vitest and connected three-test
+collection were not rerun in this fix. Actual connected runtime and manual
+demonstration remain NOT RUN. Atomic 8 retains the vulnerability disposition
+responsibility.
+
+
+| Check | Actual result | Exit code |
+| --- | --- | --- |
+| provider | 23 passed, 54 warnings in 0.22s | 0 |
+| focus | 258 passed, 54 warnings in 33.18s | 0 |
+| broad | 1498 passed, 150 warnings in 55.05s | 0 |
+| ruff | All checks passed! | 0 |
+| format | 517 files already formatted | 0 |
+| ty | Found 2 diagnostics | 0 |
+
+The final pytest selections had zero failures and skips. The earlier offline
+pass covered 21 fixture tests before the two additional persistence seams were
+added. Final Ruff and formatting also passed directly for scripts/atomic7.
+ty retained the two existing Workflow warnings.
+
+A standalone sanitized failure-summary command initially hit a Windows sandbox
+temporary-file permission error. Repeating it with an owned workspace cache
+directory and the permitted host execution returned the sanitized failed
+scenario and exact failure count, and the gate rejected that report. This
+diagnostic-only attempt had no connected services.
+
+All 39 original persistence assertion expressions were verified by AST to remain
+present. All changed Python files passed syntax parsing. The exact five-file
+scope and empty staging were checked, along with git diff --check exit 0.
+Final Git identity matches the initial baseline. Final git status --short
+
+```text
+ M backend/tests/core/test_atomic7_demo_provider.py
+ M docs/demo.md
+ M docs/v0.13/atomic7-full-stack-integration-demo.md
+ M scripts/atomic7/evidence.py
+ M scripts/atomic7/run.py
+```
+
+Connected Chromium, application services, real PostgreSQL/Redis/Worker/Provider,
+manual browser demonstration, Docker, release scans and deployment remain
+NOT RUN locally. No dependencies were installed, no private media or dotenv was
+accessed, and no Git write, PR operation or Atomic 8 work occurred.
+
+Await ChatGPT Review Fix 1 Report Review.

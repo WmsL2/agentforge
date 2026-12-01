@@ -117,3 +117,138 @@ def test_harness_environment_exclusively_uses_test_targets(tmp_path):
     source["POSTGRES_PORT"] = "5432"
     with pytest.raises(ValueError):
         HARNESS["require_identity"](source)
+
+
+def write_diagnostic_report(path, variant="pass"):
+    import xml.etree.ElementTree as ET
+
+    root = ET.Element("testsuites", tests="3", failures="0", errors="0", skipped="0")
+    suite = ET.SubElement(root, "testsuite", name=HARNESS["SPEC"], **root.attrib)
+    for name in sorted(HARNESS["SCENARIOS"]):
+        case = ET.SubElement(suite, "testcase", name=name, classname=HARNESS["SPEC"])
+        if name == "Connected Knowledge lifecycle" and variant != "pass":
+            ET.SubElement(
+                case, variant
+            ).text = "synthetic-sensitive JWT cookie prompt /private/media"
+            key = {"failure": "failures", "skipped": "skipped", "error": "errors"}[variant]
+            root.set(key, "1")
+            suite.set(key, "1")
+    ET.ElementTree(root).write(path)
+
+
+@pytest.mark.parametrize(
+    "variant,outcome", [("pass", "PASS"), ("failure", "FAIL"), ("skipped", "SKIP")]
+)
+def test_junit_diagnostics_are_allowlisted(tmp_path, capsys, variant, outcome):
+    report = tmp_path / "connected.xml"
+    write_diagnostic_report(report, variant)
+    if variant == "pass":
+        HARNESS["verify_junit"](report)
+    else:
+        with pytest.raises(ValueError):
+            HARNESS["verify_junit"](report)
+    output = capsys.readouterr().out
+    records = [json.loads(line) for line in output.splitlines()]
+    assert records[0] == {
+        "kind": "junit",
+        "outcome": "READ",
+        "tests": 3,
+        "failures": int(variant == "failure"),
+        "errors": 0,
+        "skipped": int(variant == "skipped"),
+    }
+    scenarios = [record for record in records if record["kind"] == "scenario"]
+    assert len(scenarios) == 3
+    assert {record["name"] for record in scenarios} == HARNESS["SCENARIOS"]
+    assert (
+        next(
+            record["outcome"]
+            for record in scenarios
+            if record["name"] == "Connected Knowledge lifecycle"
+        )
+        == outcome
+    )
+    for sensitive in ("synthetic-sensitive", "JWT", "cookie", "prompt", "/private/media"):
+        assert sensitive not in output
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+def test_junit_missing_or_malformed_is_explicit(tmp_path, capsys, malformed):
+    path = tmp_path / "connected.xml"
+    if malformed:
+        path.write_text("<failure>synthetic-sensitive", encoding="utf-8")
+    with pytest.raises(ValueError):
+        HARNESS["verify_junit"](path)
+    assert json.loads(capsys.readouterr().out)["outcome"] == ("INVALID" if malformed else "MISSING")
+
+
+@pytest.mark.parametrize("mode", ["nonzero", "timeout"])
+def test_child_failure_does_not_become_success(tmp_path, capsys, monkeypatch, mode):
+    import subprocess
+    from unittest.mock import Mock
+
+    write_diagnostic_report(tmp_path / "connected.xml")
+    child = Mock()
+    if mode == "timeout":
+        child.wait.side_effect = subprocess.TimeoutExpired("synthetic-sensitive", 1)
+    else:
+        child.wait.return_value = 7
+    monkeypatch.setattr(HARNESS["subprocess"], "Popen", Mock(return_value=child))
+    processes = HARNESS["Processes"]({"ATOMIC7_DEMO_DIR": str(tmp_path)})
+    with pytest.raises(subprocess.TimeoutExpired if mode == "timeout" else ValueError):
+        processes.check("connected Chromium", ["synthetic-sensitive"], tmp_path, 1)
+    records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    phase = records[1]
+    assert phase["outcome"] == ("TIMEOUT" if mode == "timeout" else "FAIL")
+    if mode == "nonzero":
+        assert phase["exit_code"] == 7
+    assert any(record["kind"] == "junit" for record in records)
+    assert all("synthetic-sensitive" not in json.dumps(record) for record in records)
+
+
+def test_persistence_summary_validates_complete_group_set(tmp_path, capsys):
+    path = tmp_path / "persistence.json"
+    path.write_text(json.dumps(dict.fromkeys(HARNESS["PERSISTENCE_GROUPS"], "PASS")))
+    HARNESS["summarize_persistence"](path, complete=True)
+    records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert {record["group"] for record in records} == set(HARNESS["PERSISTENCE_GROUPS"])
+    path.write_text(json.dumps({"document_index": "FAIL"}))
+    with pytest.raises(ValueError):
+        HARNESS["summarize_persistence"](path, complete=True)
+    assert "PASS" not in capsys.readouterr().out
+
+
+def test_verified_group_records_only_completed_assertions(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts/atomic7"))
+    evidence = runpy.run_path(str(ROOT / "scripts/atomic7/evidence.py"))
+    records = {}
+    with evidence["verified_group"](tmp_path, records, "document_index"):
+        assert records == {}
+        assert not (tmp_path / "persistence.json").exists()
+    assert records == {"document_index": "PASS"}
+    with (
+        pytest.raises(AssertionError),
+        evidence["verified_group"](tmp_path, records, "tool_workflow"),
+    ):
+        raise AssertionError("synthetic-sensitive")
+    persisted = (tmp_path / "persistence.json").read_text()
+    assert json.loads(persisted) == {"document_index": "PASS", "tool_workflow": "FAIL"}
+    assert "synthetic-sensitive" not in persisted
+
+
+def test_persistence_and_provider_categories_are_sanitized(tmp_path, capsys):
+    (tmp_path / "persistence.json").write_text(
+        json.dumps(dict.fromkeys(HARNESS["PERSISTENCE_GROUPS"], "PASS"))
+    )
+    counters = {"embeddings": 3, "plain_answers": 1, "tool_calls": 2, "tool_answers": 2}
+    (tmp_path / "provider-counts.json").write_text(json.dumps(counters))
+    process = HARNESS["Processes"]({"ATOMIC7_DEMO_DIR": str(tmp_path)})
+    process.inspect_evidence("persisted scenario evidence", complete=True)
+    records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert records[-1] == {"kind": "provider", **counters}
+    (tmp_path / "provider-counts.json").write_text(json.dumps({"synthetic-secret": "private"}))
+    with pytest.raises(ValueError):
+        process.inspect_evidence("persisted scenario evidence", complete=True)
+    output = capsys.readouterr().out
+    assert "synthetic-secret" not in output and "private" not in output
+    assert json.loads(output.splitlines()[-1]) == {"kind": "provider", "outcome": "INCOMPLETE"}

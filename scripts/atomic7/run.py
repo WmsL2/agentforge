@@ -49,7 +49,107 @@ def require_identity(env):
         raise ValueError("Disposable demo identity is missing or incorrect")
 
 
+PERSISTENCE_GROUPS = (
+    "document_index",
+    "membership_revocation",
+    "explicit_workflow",
+    "tool_workflow",
+    "provider_protocol",
+)
+PROVIDER_CATEGORIES = ("embeddings", "plain_answers", "tool_calls", "tool_answers")
+PHASES = (
+    "database and Redis isolation",
+    "migrations",
+    "migration head and accounts",
+    "deterministic Provider",
+    "FastAPI",
+    "Celery Worker",
+    "Next.js",
+    "Provider",
+    "Next.js proxy",
+    "registered Worker tasks",
+    "connected Chromium",
+    "persisted scenario evidence",
+)
+
+
+def diagnostic(kind, **fields):
+    print(json.dumps({"kind": kind, **fields}, sort_keys=True), flush=True)
+
+
+def summarize_junit(path):
+    try:
+        if path.stat().st_size > 1024 * 1024:
+            raise ValueError
+        root = ET.parse(path).getroot()
+        counts = {
+            key: int(root.attrib[key])
+            for key in ("tests", "failures", "errors", "skipped")
+        }
+        if root.tag != "testsuites" or any(
+            value < 0 or value > 10000 for value in counts.values()
+        ):
+            raise ValueError
+    except FileNotFoundError:
+        diagnostic("junit", outcome="MISSING")
+        raise ValueError("Dedicated JUnit report missing") from None
+    except (OSError, ET.ParseError, KeyError, ValueError):
+        diagnostic("junit", outcome="INVALID")
+        raise ValueError("Dedicated JUnit report invalid") from None
+    diagnostic("junit", outcome="READ", **counts)
+    cases = list(root.iter("testcase"))
+    for name in sorted(SCENARIOS):
+        matches = [
+            case
+            for case in cases
+            if case.get("classname") == SPEC and case.get("name") == name
+        ]
+        outcome = "MISSING"
+        if len(matches) > 1:
+            outcome = "INVALID"
+        elif matches:
+            case = matches[0]
+            outcome = next(
+                (
+                    status
+                    for tag, status in (
+                        ("error", "ERROR"),
+                        ("failure", "FAIL"),
+                        ("skipped", "SKIP"),
+                    )
+                    if case.find(tag) is not None
+                ),
+                "PASS",
+            )
+        diagnostic("scenario", name=name, outcome=outcome)
+
+
+def summarize_persistence(path, *, complete):
+    try:
+        if path.stat().st_size > 16384:
+            raise ValueError
+        records = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(records, dict) or not records.keys() <= set(
+            PERSISTENCE_GROUPS
+        ):
+            raise ValueError
+        for group, result in records.items():
+            if result not in ("PASS", "FAIL"):
+                raise ValueError
+        if complete and (
+            set(records) != set(PERSISTENCE_GROUPS) or set(records.values()) != {"PASS"}
+        ):
+            raise ValueError
+        for group in PERSISTENCE_GROUPS:
+            if group in records:
+                diagnostic("persistence", group=group, outcome=records[group])
+    except (OSError, ValueError):
+        diagnostic("persistence", outcome="INVALID" if path.exists() else "MISSING")
+        raise ValueError("Persistence evidence incomplete") from None
+
+
 def verify_junit(path):
+    summarize_junit(path)
     root = ET.parse(path).getroot()
     if root.tag != "testsuites" or root.attrib.get("tests") != str(len(SCENARIOS)):
         raise ValueError("Invalid Playwright report")
@@ -162,7 +262,9 @@ class Processes:
         self.children = []
 
     def start(self, name, command, cwd):
-        print(f"Starting {name}", flush=True)
+        if name not in PHASES:
+            raise ValueError("Unknown harness phase")
+        diagnostic("phase", name=name, outcome="START")
         child = subprocess.Popen(
             command,
             cwd=cwd,
@@ -176,25 +278,78 @@ class Processes:
 
     def check(self, name, command, cwd, timeout):
         child = self.start(name, command, cwd)
-        if child.wait(timeout) != 0:
+        try:
+            code = child.wait(timeout)
+        except subprocess.TimeoutExpired:
+            diagnostic("phase", name=name, outcome="TIMEOUT")
+            self.inspect_evidence(name, complete=False)
+            raise
+        diagnostic(
+            "phase", name=name, outcome="PASS" if code == 0 else "FAIL", exit_code=code
+        )
+        self.inspect_evidence(name, complete=code == 0)
+        if code != 0:
             raise ValueError(f"{name} failed")
+
+    def inspect_evidence(self, name, *, complete):
+        directory = Path(self.env["ATOMIC7_DEMO_DIR"])
+        if name == "connected Chromium":
+            if complete:
+                verify_junit(directory / "connected.xml")
+            else:
+                try:
+                    summarize_junit(directory / "connected.xml")
+                except ValueError:
+                    pass
+        elif name == "persisted scenario evidence":
+            try:
+                summarize_persistence(directory / "persistence.json", complete=complete)
+                counters_path = directory / "provider-counts.json"
+                if counters_path.stat().st_size > 4096:
+                    raise ValueError
+                counters = json.loads(counters_path.read_text(encoding="utf-8"))
+                if not isinstance(counters, dict) or set(counters) != set(
+                    PROVIDER_CATEGORIES
+                ):
+                    raise ValueError
+                if any(
+                    type(value) is not int or not 0 <= value <= 256
+                    for value in counters.values()
+                ):
+                    raise ValueError
+                diagnostic("provider", **counters)
+            except (OSError, ValueError):
+                diagnostic("provider", outcome="INCOMPLETE")
+                if complete:
+                    raise ValueError("Provider evidence incomplete") from None
 
     def wait(self, name, predicate, timeout=65):
         until = time.monotonic() + timeout
         while time.monotonic() < until:
-            if any(
-                child.poll() is not None
-                for child in self.children
-                if child not in self.completed
-            ):
+            exited = next(
+                (
+                    child
+                    for child in self.children
+                    if child not in self.completed and child.poll() is not None
+                ),
+                None,
+            )
+            if exited is not None:
+                diagnostic(
+                    "phase",
+                    name=name,
+                    outcome="CHILD_EXIT",
+                    exit_code=exited.returncode,
+                )
                 raise ValueError(f"Owned service exited while checking {name}")
             try:
                 if predicate():
-                    print(f"{name} ready", flush=True)
+                    diagnostic("phase", name=name, outcome="READY")
                     return
             except (URLError, ValueError, TimeoutError):
                 pass
             time.sleep(0.5)
+        diagnostic("phase", name=name, outcome="TIMEOUT")
         raise ValueError(f"{name} readiness timed out")
 
     def close(self):
@@ -297,7 +452,6 @@ def main():
                 FRONTEND,
                 320,
             )
-            verify_junit(folder / "connected.xml")
             task("persisted scenario evidence", UV + evidence + ["verify"])
             print("Connected Chromium gate and persisted scenario evidence passed.")
         finally:
