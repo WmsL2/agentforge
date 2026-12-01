@@ -1,0 +1,180 @@
+# Atomic 7 Full-stack Integration & Demo
+
+## Baseline
+
+- Branch main and HEAD b2b4f369009a779725cbe17ee83e64d14d6b5163.
+- Source tree 343db67d865c3fcc051a2793cd87da9f92135a73.
+- Peeled v0.12.0 6e4cca6bc188d829bc09431080b08ad86e37f3fb.
+- Initial working tree and staging were clean. Initial git diff --check exited 0.
+- The amended 2026-11-26 roadmap and AGENTS.md govern this work.
+- Historical evidence supplied for PR #45 includes PR CI #210 (16 passed and
+  one expected Docker skip) and Main CI #211 (17 passed). These are baseline
+  facts supplied with the task. They were not new executions in this review.
+
+## Source findings and disposition
+
+| Item | Source and disposition |
+| --- | --- |
+| A7-01 | Workflow execution, Workflow Knowledge and Knowledge Management Playwright specs and knowledge-api.ts intercept important operations. Their HTTP fixture evidence is separate from connected verification. |
+| A7-02 | test_knowledge_lifecycle_e2e.py uses actual PostgreSQL, pgvector, Redis, Worker and Provider HTTP, with ASGITransport and current-user dependency override. Its document/index/retrieval, Run and approval interfaces informed the connected tests. |
+| A7-03 | That suite's Provider handler informed a standalone test-only loopback HTTP service. Embeddings, tool call, tool-result follow-up, and plain completion use deterministic data. |
+| A7-04 | The original frontend CI provisions a browser and services and creates a synthetic user. A separate appended job uses dedicated service targets and production app routes. CI YAML comparison preserves all 17 previous jobs, including Docker conditions. |
+| A7-05 | Development Compose uses fixed names, volumes and backend dotenv. The harness uses a unique temporary media directory, fixed demo-only loopback endpoints, a named empty database, and empty Redis scopes. |
+| A7-06 | docs/demo.md supplies executable future isolated instructions and a Chinese interview sequence. Actual execution layers are recorded independently below. |
+
+## Connected test and evidence
+
+The new configuration lists precisely three serial Chromium scenarios with one worker,
+zero retries, bounded test and process timeouts, no webServer fallback and no browser
+authentication storage files. Each role uses a separate live browser context and the
+sign-in form. Workflow setup, membership changes and status comparisons use requests
+associated with the logged-in context and the real Next.js API proxy. The UI handles
+Knowledge Base creation, upload, preview, download, index submission, Search, Ask,
+approval and Run Inspector rendering. Source-only and persisted evidence checks do
+not overwrite browser API responses.
+
+| Connected scenario | Defined evidence | Runtime status |
+| --- | --- | --- |
+| Connected Knowledge lifecycle | API workspace ID, actual UI upload and parsing metadata, original download byte equality, real index job and active generation, pgvector Search and Ask with database-backed source IDs. | NOT RUN |
+| Connected explicit Workflow approval and resume | Authenticated validate/save/run, persisted definition revision, Knowledge results and ordinary Agent output, pending approval and no END, MEMBER denial, ADMIN UI approval, same run completion, steps, trace and append-only checkpoints. | NOT RUN |
+| Connected Agent knowledge tool and membership revocation | Verified binding, answered Agent result and actual chunk/doc IDs, tool_completed trace and UI answer. Existing MEMBER access then OWNER revocation, protected UUID access and new Run denial. | NOT RUN |
+
+The post-browser verifier opens an independent PostgreSQL session. It compares
+document, generation, job and chunk IDs, parsed and chunk text, and the saved file
+digest under the owned media directory. It also checks run counts, immutable
+definition snapshots and revisions, step node identities, trace, checkpoint
+sequences and pending approval continuity. Synthetic Provider counters require
+embeddings, plain completion, a knowledge_search call and its result-follow-up
+for both Ask and the bound Agent. Tool evidence uses the actual model and Worker
+composition. The fixed vectors concern protocol execution and provide no
+semantic model accuracy evidence.
+
+## Isolation and CI gate
+
+The job starts the existing pinned PostgreSQL/pgvector and Redis images with
+dedicated mapped ports 18704 and 18705. The harness fails before app startup if
+opt-in, identity, empty database, empty Redis scopes, frontend dotenv exclusion
+or listener preflight fails. The runtime uses AGENTFORGE_ENV_FILE=none and
+allowlisted synthetic Settings. Model URLs are fixed to port 18703 and the Worker
+uses Redis DBs 13 and 14. Application Redis uses DB 12. Secure cookies are relaxed
+only in this loopback HTTP profile. All three actual HTTP listeners bind loopback.
+Readiness uses backend and frontend health contracts, and Worker registration
+requires both task names on the owned node. Shutdown targets only harness-created
+process groups and temporary files. CI owns its disposable service containers.
+
+The JUnit execution gate verifies the exact connected filename and all three
+scenario names, exact count and zero failures, errors or skips. The report
+and independent persistence checks must both succeed. Synthetic gate tests
+exercise pass, missing, failure, error, skipped and duplicate case outcomes.
+The earlier full Vitest attempt collected the new Playwright file by its
+.spec.ts suffix and failed that suite while 1,045 Vitest tests passed. The
+connected file was renamed to .connected.ts and explicitly matched in the
+dedicated config. Existing test and CI selections remain intact.
+
+## Evidence boundaries
+
+| Layer | Local or historical status |
+| --- | --- |
+| Offline deterministic Provider and gate | See actual local verification below. |
+| Fixture-backed Playwright | Local collection only. Historical PR/Main evidence is supplied with the baseline. This turn's fixture-backed Chromium runtime is NOT RUN. |
+| Existing real backend Knowledge lifecycle and Workflow recovery | Historical gates cover interruption and resume, duplicate delivery, stale fencing and retention of old index generation after reindex failure. This turn's real backend integrations are NOT RUN. |
+| Connected Chromium and persisted E2E | NOT RUN. Pending approved PR CI. |
+| Real deterministic HTTP Provider runtime | NOT RUN locally. Pure protocol and bounded request configuration are verified offline. |
+| Commercial Provider, Docker build and production deployment | NOT RUN. |
+| Actual backup and restore drill | NOT RUN. |
+
+Historical Main CI #211 Trivy reported 54 HIGH and zero CRITICAL records as
+supplied with the task. Release finding disposition remains in Atomic 8. No
+dependency upgrade or vulnerability acceptance is part of this task. Native
+stdout of demo services is suppressed to keep diagnostics from exposing
+authentication and other private information. Runtime failures identify the
+phase, with detailed investigation restricted to the isolated environment.
+
+## Authorized file scope
+
+The only existing tracked file edit is the appended workflow job in
+.github/workflows/ci.yml. The Provider fixture lives in
+backend/tests/integrations/demo, with offline protocol and gate tests in
+backend/tests/core/test_atomic7_demo_provider.py. The connected Playwright
+configuration and spec live in frontend/playwright.connected.config.ts and
+frontend/e2e-connected. Startup, seeding and verification live in scripts/atomic7.
+The two documentation files are docs/demo.md and this report. Production
+application files, existing tests and Compose were outside this implementation.
+No production-source change was required by local source and offline checks.
+
+
+## Actual offline commands and outcomes
+
+```powershell
+python .cache/atomic4-offline/run.py pytest tests/core/test_atomic7_demo_provider.py tests/test_agents.py tests/test_security.py tests/test_services_conversation.py tests/test_conversation_message_ownership.py tests/api/test_conversation_authorization.py tests/api/test_auth.py tests/core/test_atomic6_security.py tests/core/test_deployment_contract.py tests/core/test_operational_observability.py tests/knowledge/test_document_service.py -q --tb=short
+python .cache/atomic4-offline/run.py pytest tests/api tests/core tests/worker tests/workflow tests/knowledge tests/agent_runtime tests/composition tests/integrations tests/tool tests/schemas tests/workspace tests/test_core.py tests/test_version.py tests/test_security.py tests/test_agents.py tests/test_services_conversation.py tests/test_conversation_message_ownership.py -q --tb=short
+python .cache/atomic4-offline/run.py pytest tests/core/test_atomic7_demo_provider.py -q --tb=short
+python .cache/atomic4-offline/run.py frontend test:run
+python .cache/atomic4-offline/run.py frontend test:run src/hooks/use-chat.test.tsx src/lib/platform-api-proxy.test.ts src/lib/knowledge/knowledge-proxy.test.ts src/components/workflow/workflow-execution-panel.test.tsx
+python .cache/atomic4-offline/run.py frontend test:e2e --config=playwright.connected.config.ts --list
+python .cache/atomic4-offline/run.py frontend test:e2e e2e/auth.spec.ts e2e/home.spec.ts e2e/workflow-execution.spec.ts e2e/knowledge-management.spec.ts e2e/workflow-knowledge.spec.ts --project=chromium --list
+python .cache/atomic4-offline/run.py frontend type-check
+python .cache/atomic4-offline/run.py frontend lint
+python .cache/atomic4-offline/run.py ruff.exe check app tests cli
+python .cache/atomic4-offline/run.py ruff.exe format --check app tests cli
+python .cache/atomic4-offline/run.py ty.exe check
+python .cache/atomic4-offline/run.py pytest tests/test_agents.py tests/test_security.py tests/test_services_conversation.py tests/test_conversation_message_ownership.py tests/api/test_conversation_authorization.py tests/api/test_auth.py tests/core/test_atomic6_security.py tests/core/test_deployment_contract.py tests/core/test_operational_observability.py tests/knowledge/test_document_service.py -q --tb=short
+git diff --check
+```
+
+The existing launcher configures synthetic settings and AGENTFORGE_ENV_FILE=none.
+The connected test and existing CI selections used list-only collection.
+Python AST parsed all four new Python files. Ruff and its format check also
+covered scripts/atomic7 directly. PyYAML parsed the workflow and comparison
+verified the 17 original jobs and top-level workflow settings.
+
+| Check | Status | Actual result |
+| --- | --- | --- |
+| Provider, fixture and gate | PASS | 13 passed, 54 warnings in 0.14s |
+| Exact historical focused selection | PASS | 235 passed, 54 warnings in 28.99s |
+| Focused selection plus new tests | PASS | 248 passed, 54 warnings in 34.34s |
+| Exact historical broad selection | PASS | 1488 passed, 150 warnings in 51.38s |
+| Frontend focused | PASS | Test Files  4 passed (4) / Tests  119 passed (119) |
+| Full frontend Vitest | PASS | Test Files  42 passed (42) / Tests  1045 passed (1045) |
+| Connected collection | PASS | Total: 3 tests in 1 file |
+| Existing Chromium collection | PASS | Total: 42 tests in 6 files |
+| Ruff | PASS | All checks passed! |
+| Ruff format | PASS | 517 files already formatted |
+| ty | PASS | Found 2 diagnostics |
+| Frontend type-check | PASS | Exit 0 |
+| Frontend lint | PASS | ✖ 13 problems (0 errors, 13 warnings) |
+
+Final pytest and Vitest selections had zero failures and skips. The earlier
+Vitest discovery failure is recorded above. The first Ruff invocation emitted
+a restricted cache-write warning and exited zero. The final checks exited zero.
+ty retained two existing Workflow diagnostics. Vitest produced its Vite CJS
+deprecation notice and existing component diagnostics.
+
+Connected and existing browser execution, real Provider HTTP, PostgreSQL
+verification, Worker registration, and isolated test runtime startup remain
+NOT RUN locally. No local services, Docker or WSL were started. No Git write
+or PR operation, dependency installation, private data access or Atomic 8 work
+was performed. No production defect requiring additional source scope was
+established by the checks executed here.
+
+## Final Git status
+
+Branch main, HEAD b2b4f369009a779725cbe17ee83e64d14d6b5163, HEAD tree
+343db67d865c3fcc051a2793cd87da9f92135a73 and peeled tag
+6e4cca6bc188d829bc09431080b08ad86e37f3fb match the initial baseline.
+Staging is empty. Git diff --check exited 0 and all untracked files passed
+the whitespace and newline check.
+
+```text
+ M .github/workflows/ci.yml
+?? backend/tests/core/test_atomic7_demo_provider.py
+?? backend/tests/integrations/demo/provider.py
+?? docs/demo.md
+?? docs/v0.13/atomic7-full-stack-integration-demo.md
+?? frontend/e2e-connected/demo.connected.ts
+?? frontend/playwright.connected.config.ts
+?? scripts/atomic7/evidence.py
+?? scripts/atomic7/run.py
+```
+
+Await ChatGPT Implementation Report Review.

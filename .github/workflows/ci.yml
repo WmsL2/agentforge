@@ -1303,3 +1303,55 @@ jobs:
           if counts != {"tests": 3, "failures": 0, "errors": 0, "skipped": 0} or not required <= passed:
               raise SystemExit("Atomic 6 attachment PostgreSQL execution gate failed")
           PY
+
+  v013-atomic7-connected-demo-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg16-bookworm
+        env:
+          POSTGRES_USER: atomic7
+          POSTGRES_PASSWORD: synthetic-atomic7-db
+          POSTGRES_DB: agentforge_v013_atomic7_demo_verify
+        ports:
+          - 18704:5432
+        options: >-
+          --health-cmd "pg_isready -U atomic7 -d agentforge_v013_atomic7_demo_verify"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 18705:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      AGENTFORGE_ATOMIC7_CONNECTED: "1"
+      AGENTFORGE_ENV_FILE: "none"
+      ENVIRONMENT: local
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: "18704"
+      POSTGRES_USER: atomic7
+      POSTGRES_PASSWORD: synthetic-atomic7-db
+      POSTGRES_DB: agentforge_v013_atomic7_demo_verify
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: "18705"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+        with:
+          version: "latest"
+      - run: uv python install 3.12
+      - uses: oven-sh/setup-bun@v2
+      - run: uv sync --directory backend --dev --frozen
+      - run: bun --no-env-file install --frozen-lockfile
+        working-directory: frontend
+      - run: bun --no-env-file node_modules/playwright/cli.js install --with-deps chromium
+        working-directory: frontend
+      - name: Run and verify isolated connected demonstration
+        run: python3 scripts/atomic7/run.py
