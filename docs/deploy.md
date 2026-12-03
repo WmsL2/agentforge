@@ -34,6 +34,22 @@ or automatically resolved here. Preserve Python 3.12 Debian-slim conventions,
 Bun Debian useradd support, PostgreSQL 16/pgvector 0.8.7 and Redis 7 compatibility.
 Lockfiles are frozen, but this is not proof of bit-for-bit reproducible builds.
 
+PYTHON_IMAGE remains the configuration entry point. The current libzstd1 security
+version contract supports only Debian bookworm and trixie: bookworm requires
+1.5.4+dfsg2-5+deb12u1 or newer, and trixie requires 1.5.7+dfsg-1+deb13u1 or newer,
+using Debian version comparison. Other or unrecognized distributions are explicitly
+rejected at build time. Builder and runtime inherit the same security_base stage.
+If the installed package is below its release's floor, the build needs access to
+the official Debian Security source at https://security.debian.org/debian-security.
+A pinned base-image digest does not freeze subsequent security-package resolution
+or make that upgrade fully reproducible. Do not bypass the version check or APT
+signature verification to make a build pass.
+
+Actual candidate images and custom production PYTHON_IMAGE references remain
+unverified; this source contract is not validation of every custom image. Actual
+image remediation is PENDING. Maintainer approval of the final compatibility scope
+and remaining risks is still pending. See [release preparation](release-v0.13.md).
+
 ## Artifact preparation, startup and updates
 
 The following are operator commands, NOT executed as part of Atomic 3. Use your

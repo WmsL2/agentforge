@@ -4,7 +4,7 @@ Enterprise Agent Workflow Platform
 
 中文：企业级 Agent 工作流平台。
 
-> AgentForge 使用成熟的 FastAPI + Next.js 全栈工程能力作为 Web Engineering Foundation。当前开发线的 Backend、Frontend 与运行时展示元数据统一为 v0.12.0。元数据本身不代表已经创建 Git tag 或 GitHub Release；正式发布状态以仓库 Tag 和 GitHub Release 为准。
+> AgentForge 使用成熟的 FastAPI + Next.js 全栈工程能力作为 Web Engineering Foundation。当前开发线的 Backend、Frontend 与运行时展示元数据统一为 v0.13.0，状态为发布准备，尚未发布。正式发布状态以仓库 Tag 和 GitHub Release 为准。
 
 ---
 
@@ -64,6 +64,27 @@ v0.1 建设并验证了稳定的工程基础，包括：
   and controlled-API Chromium integration coverage. Publication status is
   determined by the repository's tags and GitHub Releases, not this description.
 
+## v0.13 — Engineering Hardening
+
+中文：工程加固。本版本面向 Agent 工程实践、求职作品集、技术演示和面试准备，
+沿用成熟 Web Engineering Foundation 与自研 Agent Platform Core 的边界，
+保留 Workflow、Agent Runtime、Tool/MCP、Workspace 和 Knowledge 的已有架构。
+
+- Architecture Audit（架构审查）：追踪 30 项原始问题及各验证层的交付边界。
+- Configuration & Secrets（配置与密钥管理）：显式生产配置、密钥校验、URL 编码及一致的 Celery 配置。
+- Deployment Infrastructure（部署基础设施）：共享版本化后端镜像、迁移成功门禁及项目资源隔离。
+- Operational Observability（运行可观测性）：分层健康检查、请求关联、受保护指标和有限范围的日志脱敏。
+- Reliability & Recovery（可靠性与恢复）：复用 claim/lease/fencing、检查点恢复及安全文件清理边界，提供配对恢复指引。
+- Security Hardening（安全加固）：认证与 Workspace 授权、私有文件及输入资源边界；libzstd1 源码修复已实现，实际镜像验证待完成。
+- Full-stack Integration & Demo（真实全栈集成与演示）：历史 CI 已通过真实登录、Knowledge、Workflow 审批恢复和确定性 Provider HTTP 链路验证。
+
+当前为 **Release preparation — NOT RELEASED**。历史镜像扫描仍为 54 HIGH / 0 CRITICAL；
+剩余风险需要维护者决定，不能将 CI 成功等同于无漏洞或生产认证。
+实际生产 Compose、商业 Provider smoke 和配对恢复演练仍未完成；它们不作为默认
+作品集发布门槛，但须如实保留状态。参见 [v0.13 发布准备](docs/release-v0.13.md)、
+[演示指引](docs/demo.md)、[完整集成记录](docs/v0.13/atomic8-integration-release.md)
+及 [安全边界](docs/security.md)。
+
 ## v0.12 — Knowledge Frontend
 
 v0.11 提供 Knowledge backend 与 RAG 执行能力；v0.12 将已有后端能力接入浏览器，
@@ -78,9 +99,10 @@ v0.11 提供 Knowledge backend 与 RAG 执行能力；v0.12 将已有后端能�
   隔离认证会话、延迟响应及已确认 403/404 后的缓存正文。
 - 新增浏览器集成测试使用真实页面与受控 HTTP fixtures；它们不等于真实全栈 Staging 验证。
 
-当前仅为 **v0.12.0 发布准备，尚未发布**。参见
-[v0.12 release preparation](docs/release-v0.12.md) 与
-[Atomic 8 集成记录](docs/v0.12/atomic8-integration-release.md)，了解实际验证、未执行项目和发布检查清单。
+**v0.12.0 已于 2026-11-24 正式发布**，参见
+[GitHub Release](https://github.com/WmsL2/agentforge/releases/tag/v0.12.0)。
+[v0.12 发布准备历史记录](docs/release-v0.12.md) 与
+[Atomic 8 集成记录](docs/v0.12/atomic8-integration-release.md) 保留当时的验证、未执行项目和发布检查清单。
 Web Engineering Foundation 与自研 Agent Platform Core 的边界保持不变。
 
 ## v0.10 — Workflow Frontend

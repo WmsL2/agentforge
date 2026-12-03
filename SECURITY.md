@@ -16,24 +16,32 @@ We aim to acknowledge within 48h and ship a fix within 7 days for high-severity 
 
 ### Authentication
 - **JWT (`HS256`)** signed with `SECRET_KEY`. Access token TTL = `ACCESS_TOKEN_EXPIRE_MINUTES` (default 30 min). Refresh token TTL = `REFRESH_TOKEN_EXPIRE_MINUTES` (default 7 days).
-- **Password hashing:** bcrypt via `passlib`. Plain passwords never persisted.
-- **Session management** — DB-backed sessions with revocation. Each refresh-token issuance creates a session row; `/sessions` endpoint lets users see + revoke devices.
+- **Password hashing:** direct `bcrypt.checkpw` / `bcrypt.hashpw` in `backend/app/core/security.py`. Plain passwords are not persisted.
+- **Session management** — DB-backed refresh sessions. Rotation verifies token purpose, expiry and stored ownership, locks matching rows, and persists invalidation and successor in one request transaction. Session logout/revocation removes refresh capability; existing access tokens keep their short expiry, and established WebSockets may continue until disconnected.
 - **Admin API key** — static `settings.API_KEY` matched via `X-API-Key` header for service-to-service calls. Constant-time compared with `secrets.compare_digest()`.
 
 ### Authorization
 
-- **Role-based** via `RoleChecker` dep (`UserRole.USER` / `UserRole.ADMIN`).
+- **Application roles** use `RoleChecker` (`UserRole.USER` / `UserRole.ADMIN`).
+- **Workspace RBAC** separately checks persisted OWNER / ADMIN / MEMBER membership and permissions at Workspace resource boundaries. Non-members receive anti-enumeration responses; application-admin status does not bypass Workspace membership. Agent writes also require conversation and attachment ownership.
 
 ### Transport / network
 
 - **CORS** — origin list from `settings.CORS_ORIGINS`. Restrict to your domains in production.
 - **HTTPS** — enforce via reverse proxy (Nginx / Traefik / ALB). Strict-Transport-Security header set in middleware when `ENVIRONMENT=production`.
 - **CSP** — frontend sets `frame-ancestors 'none'` by default to prevent click-jacking. See `frontend/next.config.ts` headers block.
+- **Cookies** — both auth cookies are HttpOnly and SameSite=Lax. Secure defaults on in production and production Compose explicitly enables it. The isolated HTTP demo override is not a production setting. Exact allowed browser origins and trusted ingress/TLS configuration remain operator responsibilities.
 
 ### Data
 
 - **Secrets** — read from environment via `pydantic-settings`. Never committed. See `.env.example` + `ENV_VARS.md`.
 - **Audit log** — admin-mutating actions (user updates, deletes, impersonations, role changes) recorded in `app_admin_audit_log` table with actor + IP + payload snapshot.
+- **Private storage** — downloads enforce authorization; path and upload/parser controls are bounded. Reconciliation is preview-only. Database and private-media recovery must be paired; RPO/RTO remain unmeasured.
+- **Diagnostics** — handler formatters and Celery hooks apply bounded sensitive-field/PII redaction with request correlation. This is not complete redaction of arbitrary secrets or private content. Operational metrics require the machine API key and remain process-local; do not expose the key to browsers.
+
+Implementation details and limits: [security boundaries](docs/security.md),
+[deployment](docs/deploy.md), [recovery](docs/recovery.md) and
+[v0.13 release preparation](docs/release-v0.13.md).
 
 ### Hardening checklist for production
 
@@ -42,11 +50,23 @@ We aim to acknowledge within 48h and ship a fix within 7 days for high-severity 
 - [ ] Restrict `CORS_ORIGINS` to your domain(s).
 - [ ] Tune `RATE_LIMIT_REQUESTS` / `RATE_LIMIT_PERIOD` in `.env`.
 - [ ] Enforce HTTPS at the proxy layer.
-- [ ] Run `pip-audit` / `bun audit` in CI for dependency vulnerabilities.
+- [ ] Preserve the existing CI `pip-audit` gate and review complete image Trivy findings. The current workflow does not establish an executed frontend `bun audit` gate.
 - [ ] Configure database backups + restore test schedule.
 
 ## Known limitations
 
-- **No 2FA / MFA** out of the box. Plan to add TOTP via `pyotp` — see `notes/thingstofix.md` §A.13.
+- **No 2FA / MFA** out of the box.
 - **No SAML / OIDC** beyond Google OAuth. Enterprise SSO needs custom IdP integration.
-- **No automatic PII redaction** in logs — be careful what you log.
+- **Bounded log redaction** does not establish comprehensive PII protection; avoid logging credentials, raw exceptions and private content.
+- **Image remediation pending:** the historical Main CI #218 backend scan reported 54 HIGH / 0 CRITICAL. The libzstd1 source remediation is implemented, but the candidate image and rescan are NOT RUN. Remaining dispositions are PENDING MAINTAINER APPROVAL; no exception has been granted by these documents.
+
+## Vulnerability disposition policy
+
+A release with a fixable HIGH/CRITICAL requires verified remediation or an explicit,
+time-limited maintainer exception with owner and rationale. Unavailable fixes or
+uncertain reachability require enumerated records, exposure, mitigations, owner,
+re-review date and an explicit maintainer decision. Trivy is informational;
+a successful job can contain vulnerabilities. Preserve its severity, exit-code,
+ignore settings and the existing pip-audit/required CI checks. See the
+[complete inventory and audit history](docs/v0.13/atomic8-integration-release.md)
+and [pending disposition proposal](docs/release-v0.13.md#security-findings-and-disposition).

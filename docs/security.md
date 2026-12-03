@@ -2,6 +2,11 @@
 
 ## Identity and authorization
 
+Passwords use direct bcrypt hashing and verification in `backend/app/core/security.py`,
+without passlib. Auth cookies are HttpOnly and SameSite=Lax; Secure defaults on in
+production and is explicitly enabled by production Compose. Retain these defaults
+outside the separately isolated HTTP demo.
+
 REST and WebSocket authenticate access JWTs with the configured key and algorithm.
 Issued tokens require expiration, string subject and a recognized purpose. UUIDs are
 required at user boundaries. Disabled and missing accounts cannot authenticate.
@@ -123,6 +128,18 @@ records, exposure assessment, mitigations, re-review date and explicit maintaine
 decision. Preserve any unresolved evidence in the release record. The Trivy job
 is informational and a successful run can report vulnerabilities.
 
-Authorized runtime checks for PostgreSQL ownership and refresh concurrency run in
-dedicated CI. Connected browser behavior, image layers, public TLS, DNS, proxy and
-firewall behavior remain unverified in this local implementation.
+Authorized PostgreSQL ownership and refresh-concurrency checks run in dedicated CI.
+Historical connected browser/worker/DB/deterministic-Provider integration passed in
+[PR CI #217](https://github.com/WmsL2/agentforge/actions/runs/46659556523) and
+[Main CI #218](https://github.com/WmsL2/agentforge/actions/runs/46800364629).
+These are the merged Atomic 7 baseline, not a new CI run for the 0.13.0 candidate.
+Current local full-stack/manual demo, effective image layers, production Compose,
+public TLS/DNS/proxy/firewall and commercial Provider validation remain NOT RUN.
+
+The historical backend image scan has 54 HIGH / 0 CRITICAL records. libzstd1 is
+**SOURCE REMEDIATION IMPLEMENTED — IMAGE VERIFICATION PENDING**; no reduced count
+or verified image fix is claimed. All remaining exceptions are
+**PENDING MAINTAINER APPROVAL**, with proposed owner WmsL2 plus a designated security
+reviewer and re-review by 2026-12-09 or an earlier formal release. This date grants
+no acceptance. See the [complete audit history](v0.13/atomic8-integration-release.md)
+and [record-mapped disposition proposal](release-v0.13.md#security-findings-and-disposition).
