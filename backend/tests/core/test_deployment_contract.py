@@ -60,12 +60,56 @@ def test_frozen_nonroot_multistage_builds_remain():
     assert "ARG PYTHON_IMAGE=python:3.12-slim" in backend
     assert "ARG UV_IMAGE=ghcr.io/astral-sh/uv:latest" in backend
     assert "FROM ${UV_IMAGE} AS uv_binary" in backend
-    assert backend.count("FROM ${PYTHON_IMAGE}") == 2
+    assert backend.count("FROM ${PYTHON_IMAGE}") == 1
+    assert "FROM ${PYTHON_IMAGE} AS security_base" in backend
+    assert "FROM security_base AS builder" in backend
+    assert "FROM security_base AS runtime" in backend
     assert "uv sync --frozen --no-install-project --no-dev" in backend
     assert "uv sync --frozen --no-dev" in backend and "USER appuser" in backend
     assert "ARG BUN_IMAGE=oven/bun:1" in frontend
     assert "bun install --frozen-lockfile" in frontend and "USER nextjs" in frontend
     assert "FROM base AS runner" in frontend
+
+
+def test_shared_security_base_enforces_targeted_debian_fix():
+    backend = (ROOT / "backend/Dockerfile").read_text(encoding="utf-8")
+    base = backend.split("FROM ${PYTHON_IMAGE} AS security_base\n", 1)[1].split(
+        "FROM security_base AS builder", 1
+    )[0]
+    instructions = base.replace("\\\n", " ").splitlines()
+    runs = [line.strip() for line in instructions if line.startswith("RUN ")]
+    assert len(runs) == 1  # Upgrade, verification and cleanup share one image layer.
+    run = runs[0]
+    assert run.startswith("RUN set -eu;")
+    assert ". /etc/os-release;" in run
+    assert 'case "${ID}:${VERSION_CODENAME}" in' in run
+    assert "debian:bookworm) minimum='1.5.4+dfsg2-5+deb12u1' ;;" in run
+    assert "debian:trixie) minimum='1.5.7+dfsg-1+deb13u1' ;;" in run
+    assert "exit 1 ;;" in run  # Unknown release contracts cannot silently pass.
+    query = "dpkg-query -W -f='${Version}' libzstd1"
+    comparison = 'dpkg --compare-versions "$installed" ge "$minimum"'
+    assert run.count(query) == 2 and run.count(comparison) == 2
+    assert f"if ! {comparison}; then" in run  # Preserve an already newer version.
+    assert "signed-by=/usr/share/keyrings/debian-archive-keyring.gpg" in run
+    assert "https://security.debian.org/debian-security %s-security main" in run
+    assert "Dir::Etc::sourcelist=/tmp/agentforge-security.list" in run
+    assert "Dir::Etc::sourceparts=-" in run
+    assert "Dir::State::lists=/tmp/agentforge-apt-lists" in run
+    assert "APT::Update::Error-Mode=any" in run
+    assert 'apt-get "$@" update;' in run
+    install = 'apt-get "$@" install -y --no-install-recommends --only-upgrade --no-remove libzstd1;'
+    assert install in run
+    assert run.index(install) < run.rindex(comparison) < run.index("rm -rf ")
+    assert "/tmp/agentforge-security.list /tmp/agentforge-apt-lists /var/lib/apt/lists/*" in run
+    for unsafe in (
+        "dist-upgrade",
+        "apt-get upgrade",
+        "--allow-downgrades",
+        "--allow-unauthenticated",
+        "trusted=yes",
+        "|| true",
+    ):
+        assert unsafe not in run
 
 
 def test_migration_success_is_required_for_every_business_role(compose):

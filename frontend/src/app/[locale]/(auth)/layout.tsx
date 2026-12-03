@@ -47,7 +47,7 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
           <div className="relative z-10">
             <span className="eyebrow-badge inline-flex items-center gap-2">
               <Layers3 className="h-3 w-3" aria-hidden />
-              AgentForge v0.8 · Workspace & RBAC
+              AgentForge v0.13.0 · Engineering Hardening
             </span>
           </div>
 

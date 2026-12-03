@@ -201,7 +201,7 @@ export default function HomePage() {
             <div>
               <div className="border-foreground/10 bg-foreground/[0.03] mb-6 inline-flex items-center gap-2 rounded-full border px-3 py-1.5 font-mono text-xs">
                 <span className="bg-brand h-2 w-2 rounded-full" />
-                v0.8 · Workspace & RBAC
+                v0.13.0 · Engineering Hardening
               </div>
 
               <h1 className="font-display max-w-4xl text-4xl leading-[1.05] font-bold tracking-tight sm:text-5xl lg:text-6xl">
@@ -307,7 +307,7 @@ export default function HomePage() {
             </h2>
             <p className="text-foreground/60 mt-4 text-base leading-7">
               These capabilities belong to the engineering foundation. They make the platform
-              deployable, testable, and support the AgentForge-owned platform layers through v0.8.
+              deployable, testable, and support the AgentForge-owned platform layers through v0.13.0.
             </p>
           </div>
 
@@ -512,10 +512,10 @@ export default function HomePage() {
             <div className="border-foreground/10 bg-card grid gap-8 rounded-3xl border p-7 md:grid-cols-[1fr_auto] md:items-center md:p-10">
               <div>
                 <p className="text-brand font-mono text-xs font-semibold tracking-wider uppercase">
-                  AgentForge v0.8
+                  AgentForge v0.13.0
                 </p>
                 <h2 className="font-display mt-3 text-2xl font-bold tracking-tight sm:text-3xl">
-                  Workspace-scoped authorization completes the v0.8 release layer.
+                  Engineering hardening for the v0.13.0 development line.
                 </h2>
                 <p className="text-foreground/60 mt-3 max-w-2xl text-sm leading-6 sm:text-base">
                   Inspect the repository, run the stack locally, or continue into the authenticated
@@ -551,7 +551,7 @@ export default function HomePage() {
           <p>
             {PRODUCT_NAME} · {APP_DESCRIPTION}
           </p>
-          <p>v0.8 Workspace &amp; RBAC</p>
+          <p>v0.13.0 Engineering Hardening</p>
         </div>
       </footer>
     </div>

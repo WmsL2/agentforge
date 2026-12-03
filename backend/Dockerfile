@@ -4,8 +4,35 @@ ARG PYTHON_IMAGE=python:3.12-slim
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:latest
 FROM ${UV_IMAGE} AS uv_binary
 
+# Shared Debian security environment for both dependency builds and runtime.
+# CVE-2026-124851: Debian backports differ between bookworm and trixie.
+FROM ${PYTHON_IMAGE} AS security_base
+RUN set -eu; \
+    . /etc/os-release; \
+    case "${ID}:${VERSION_CODENAME}" in \
+        debian:bookworm) minimum='1.5.4+dfsg2-5+deb12u1' ;; \
+        debian:trixie) minimum='1.5.7+dfsg-1+deb13u1' ;; \
+        *) echo 'No verified libzstd1 security version for this base release' >&2; exit 1 ;; \
+    esac; \
+    installed="$(dpkg-query -W -f='${Version}' libzstd1)"; \
+    if ! dpkg --compare-versions "$installed" ge "$minimum"; then \
+        printf 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://security.debian.org/debian-security %s-security main\n' \
+            "$VERSION_CODENAME" > /tmp/agentforge-security.list; \
+        mkdir -p /tmp/agentforge-apt-lists/partial; \
+        set -- -o Dir::Etc::sourcelist=/tmp/agentforge-security.list \
+            -o Dir::Etc::sourceparts=- \
+            -o Dir::State::lists=/tmp/agentforge-apt-lists \
+            -o APT::Update::Error-Mode=any; \
+        apt-get "$@" update; \
+        apt-get "$@" install -y --no-install-recommends --only-upgrade --no-remove libzstd1; \
+    fi; \
+    installed="$(dpkg-query -W -f='${Version}' libzstd1)"; \
+    dpkg --compare-versions "$installed" ge "$minimum"; \
+    printf 'libzstd1 security check: %s %s\n' "$VERSION_CODENAME" "$installed"; \
+    rm -rf /tmp/agentforge-security.list /tmp/agentforge-apt-lists /var/lib/apt/lists/*
+
 # Build stage
-FROM ${PYTHON_IMAGE} AS builder
+FROM security_base AS builder
 
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1
@@ -34,7 +61,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 
 # Runtime stage
-FROM ${PYTHON_IMAGE}
+FROM security_base AS runtime
 
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1

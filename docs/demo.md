@@ -38,7 +38,7 @@ Provider 分别绑定 `127.0.0.1:18702`、`localhost:18701`、`127.0.0.1:18703`�
 脚本要求一个全新的空数据库及三个空 Redis 逻辑库。现有开发 Compose 的固定容器、
 持久卷和真实 dotenv 不适合作为这一演示的目标。依赖和 Chromium 已就绪、隔离服务
 已由操作者单独启动后，可从仓库根目录执行以下与 CI 一致的自动化验证入口。
-这些命令已做静态接口审查，本轮实际运行仍为 NOT RUN。
+以下命令对应现有 CI 入口。本轮没有重新执行完整本机 Demo；历史连接执行结果见下表。
 
 ```sh
 export AGENTFORGE_ATOMIC7_CONNECTED=1 AGENTFORGE_ENV_FILE=none ENVIRONMENT=local
@@ -85,8 +85,23 @@ approval 和 checkpoint 时间序列。撤销成员资格后检查 Run 数量。
 记录请求类别，用于确认调用经过本机真实 HTTP 协议。MCP stdio 和恢复机制由各自
 已存在的集成用例验证。
 
-本阶段已实现自动化定义，连接运行仍为 **NOT RUN**。只有专用 CI 的 Chromium、
-JUnit 和独立持久化断言全部执行成功后，方可将对应连接场景记录为 PASS。
+## 当前证据与执行边界
+
+| 环境与证据 | 状态 | 边界 |
+| --- | --- | --- |
+| [PR CI #217](https://github.com/WmsL2/agentforge/actions/runs/46659556523) Connected E2E | PASS | 维护者提供、ChatGPT 已核验的历史 Atomic 7 证据 |
+| [Main CI #218](https://github.com/WmsL2/agentforge/actions/runs/46800364629) Connected E2E | PASS | Stage 1 独立读取日志；Chromium 3 tests，零 failures/errors/skips，独立持久化 5/5 |
+| 本轮完整本机 Demo | NOT RUN | 离线测试与 collection 不代表服务或浏览器实际连接执行 |
+| 人工现场演示 | NOT RUN | 上述时间表仍为计划 |
+| 生产 Compose deployment | NOT RUN | CI harness 不等同于生产 Compose 或 Windows Docker 验收 |
+| 商业 Provider smoke | NOT RUN | 确定性 Provider HTTP 验证不代表付费服务兼容性、可用性或模型质量 |
+
+历史连接 CI 验证了 OWNER / ADMIN / MEMBER 实际认证、Connected Knowledge lifecycle、
+显式 Workflow 审批与恢复、Agent Knowledge tool 和成员撤销、独立数据库持久化以及
+确定性 Provider HTTP 通信。#218 的四类计数为 embeddings=5、plain_answers=1、
+tool_calls=2、tool_answers=2。两轮 CI 属于已合并 Atomic 7 基线，不是当前 0.13.0
+候选源码的新 CI。参见 [发布准备及验证矩阵](release-v0.13.md) 和
+[完整审查记录](v0.13/atomic8-integration-release.md)。
 
 
 ## 阅读自动化 CI 证据
@@ -99,4 +114,5 @@ Provider 输出只含四个固定类别的计数。原始服务输出、XML 失�
 
 单个浏览器场景 PASS 表示该测试中的断言已执行成功。全链路验收还要求 Chromium
 进程退出零、精确的三场景门禁通过，以及独立数据库验证进程与所有分组成功。
-以实际 CI 输出为准。本轮只执行了离线合成报告和无需浏览器的 reporter 验证。
+以对应 CI 的实际输出为准。早期实现阶段的离线合成报告/reporter 验证属于历史证据；
+当前发布准备阶段的离线回归和 collection 另行记录，不能视为重新执行 Connected E2E。
