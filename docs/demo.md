@@ -91,6 +91,7 @@ approval 和 checkpoint 时间序列。撤销成员资格后检查 Run 数量。
 | --- | --- | --- |
 | [PR CI #217](https://github.com/WmsL2/agentforge/actions/runs/46659556523) Connected E2E | PASS | 维护者提供、ChatGPT 已核验的历史 Atomic 7 证据 |
 | [Main CI #218](https://github.com/WmsL2/agentforge/actions/runs/46800364629) Connected E2E | PASS | Stage 1 独立读取日志；Chromium 3 tests，零 failures/errors/skips，独立持久化 5/5 |
+| [Main CI #220](https://github.com/WmsL2/agentforge/actions/runs/47092921400/job/144206292465) Connected E2E | PASS | 集成实现 commit 43acc15；3 tests，零 failures/errors/skips，独立持久化 5/5；Closeout 阶段独立读取日志 |
 | 本轮完整本机 Demo | NOT RUN | 离线测试与 collection 不代表服务或浏览器实际连接执行 |
 | 人工现场演示 | NOT RUN | 上述时间表仍为计划 |
 | 生产 Compose deployment | NOT RUN | CI harness 不等同于生产 Compose 或 Windows Docker 验收 |
@@ -99,8 +100,11 @@ approval 和 checkpoint 时间序列。撤销成员资格后检查 Run 数量。
 历史连接 CI 验证了 OWNER / ADMIN / MEMBER 实际认证、Connected Knowledge lifecycle、
 显式 Workflow 审批与恢复、Agent Knowledge tool 和成员撤销、独立数据库持久化以及
 确定性 Provider HTTP 通信。#218 的四类计数为 embeddings=5、plain_answers=1、
-tool_calls=2、tool_answers=2。两轮 CI 属于已合并 Atomic 7 基线，不是当前 0.13.0
-候选源码的新 CI。参见 [发布准备及验证矩阵](release-v0.13.md) 和
+tool_calls=2、tool_answers=2。#220 同样验证 OWNER/ADMIN/MEMBER 登录 HTTP 200、上述连接链路及
+五组独立持久化，Provider 四类计数也分别为 5/1/2/2。#217/#218 属于历史 Atomic 7 基线；
+#220 验证已合并的 v0.13.0 实现，不代表后续 Closeout 文档候选已运行新 CI。
+维护者接受本机完整/人工 Demo、生产 Compose 和商业 smoke 暂缓；状态仍为 NOT RUN。
+参见 [发布准备及验证矩阵](release-v0.13.md) 和
 [完整审查记录](v0.13/atomic8-integration-release.md)。
 
 

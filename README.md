@@ -75,11 +75,16 @@ v0.1 建设并验证了稳定的工程基础，包括：
 - Deployment Infrastructure（部署基础设施）：共享版本化后端镜像、迁移成功门禁及项目资源隔离。
 - Operational Observability（运行可观测性）：分层健康检查、请求关联、受保护指标和有限范围的日志脱敏。
 - Reliability & Recovery（可靠性与恢复）：复用 claim/lease/fencing、检查点恢复及安全文件清理边界，提供配对恢复指引。
-- Security Hardening（安全加固）：认证与 Workspace 授权、私有文件及输入资源边界；libzstd1 源码修复已实现，实际镜像验证待完成。
+- Security Hardening（安全加固）：认证与 Workspace 授权、私有文件及输入资源边界；libzstd1 目标修复已在 Main CI #220 的构建与扫描范围内验证。
 - Full-stack Integration & Demo（真实全栈集成与演示）：历史 CI 已通过真实登录、Knowledge、Workflow 审批恢复和确定性 Provider HTTP 链路验证。
 
-当前为 **Release preparation — NOT RELEASED**。历史镜像扫描仍为 54 HIGH / 0 CRITICAL；
-剩余风险需要维护者决定，不能将 CI 成功等同于无漏洞或生产认证。
+Atomic 8 实现已通过 [PR #47](https://github.com/WmsL2/agentforge/pull/47) 合并；
+[PR CI #219](https://github.com/WmsL2/agentforge/actions/runs/47091006012) 成功，
+[Main CI #220](https://github.com/WmsL2/agentforge/actions/runs/47092921400) 18/18 jobs 成功。
+当前为 **Release preparation — NOT RELEASED**，收尾文档候选仍待 Final Source Review 和新的 CI。
+历史 #218 扫描为 54 HIGH / 0 CRITICAL；#220 为 53 HIGH / 0 CRITICAL，指定 libzstd1/CVE 记录已消除。
+维护者已对枚举的剩余 53 条批准有条件、限时延期，负责人 WmsL2，正式发布前复核且最迟 2026-12-09；
+不覆盖新漏洞、新修复、变化环境或自动延期，不能将 CI 成功等同于无漏洞或生产认证。
 实际生产 Compose、商业 Provider smoke 和配对恢复演练仍未完成；它们不作为默认
 作品集发布门槛，但须如实保留状态。参见 [v0.13 发布准备](docs/release-v0.13.md)、
 [演示指引](docs/demo.md)、[完整集成记录](docs/v0.13/atomic8-integration-release.md)
