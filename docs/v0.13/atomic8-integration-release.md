@@ -799,3 +799,201 @@ This round changes exactly docs/deploy.md, docs/release-v0.13.md and this append
 No branch/add/commit/push/merge/PR/Actions/tag/release, Docker/WSL/service operation or risk-exception approval. Actual image verification, maintainer compatibility/risk decisions and final release gates remain outstanding. No Final Source Review PASS, Release Ready, Atomic 8 COMPLETE or v0.13.0 RELEASED declaration.
 
 Await ChatGPT Atomic 8 Stage 2B Review Fix 1 Report Review.
+
+
+## Stage 3 — Integration Acceptance & Release Closeout
+
+Date: 2026-12-03 (Asia/Shanghai). Documentation-only closeout is authorized. Atomic 1–7 COMPLETE and Stage 1/2A/2B/RF-01 review PASS are supplied maintainer decisions. The implementation is merged; **Final Source Review of this closeout candidate remains PENDING**. No Tag/GitHub Release is authorized; no Atomic 8 COMPLETE or RELEASED declaration is made.
+
+### 1. Exact baseline
+
+Branch main; HEAD/main/origin/main `43acc15cce69208cdd5604e1d5114a2be703f21c`; HEAD tree `8d791c52bacf6d32c983fff12e5d7069d7c5c29a`. Reviewed candidate `ea6c696c9f4065aca78abb9842004021199d25dd` has the identical tree; `git diff <candidate> HEAD` has no file differences. Previous baseline is `4eab6a2d196633814be12e32d519c0ebfdc126cf`; peeled v0.12.0 remains `6e4cca6bc188d829bc09431080b08ad86e37f3fb`.
+
+Initial worktree and staging were clean/empty; git diff --check passed. Local and remote v0.13.0 tag absent; GitHub release listing has no published v0.13.0. Read-only GitHub metadata independently corroborates these remote facts. No baseline repair or Git mutation took place.
+
+The original **801-line / 118,335-byte** Stage 1/2A/2B/RF-01 report is preserved as an exact prefix, SHA-256 `41ddea898755aad7befe6ec84cd07eba33fc4a684a0e069188c11ba445d56d3f`. This section is appended only. Prior stage PENDING/NOT RUN statements remain historical, not rewritten as earlier approvals or executions.
+
+### 2. Git integration verification
+
+[PR #47](https://github.com/WmsL2/agentforge/pull/47) metadata reports merged=true, head ea6c696c9f4065aca78abb9842004021199d25dd, merge SHA 43acc15cce69208cdd5604e1d5114a2be703f21c, merged_at 2026-12-03T11:07:58Z. Merge parents are prior main 4eab6a2 and candidate ea6c696, matching a GitHub Merge Commit rather than the planned local fast-forward merge. Local main reflog records `merge origin/main: Fast-forward` at 43acc15.
+
+Actual sequence: maintainer web merge first; ChatGPT's subsequent merge-identity/tree checks and local fast-forward synchronization next, as supplied; this turn independently corroborates the resulting PR, tree, ref, reflog and clean-baseline facts. No nonexistent pre-merge Final Source Review sign-off is invented. Equal implementation trees do not grant sign-off for these later documentation edits.
+
+### 3. Actual PR CI evidence
+
+[PR CI #219](https://github.com/WmsL2/agentforge/actions/runs/47091006012), run 47091006012, source ea6c696c9f4065aca78abb9842004021199d25dd: completed SUCCESS. Independently retrieved job metadata contains 17 success and 1 skipped Docker job under the unchanged PR trigger policy. Skipped Docker is not PASS. No Actions rerun occurred here.
+
+### 4. Actual Main CI evidence
+
+[Main CI #220](https://github.com/WmsL2/agentforge/actions/runs/47092921400), run 47092921400, source 43acc15cce69208cdd5604e1d5114a2be703f21c: completed SUCCESS, **18/18 successful jobs, no skipped jobs**. Independently retrieved actual job logs confirm:
+
+| Evidence | Actual result | Boundary |
+| --- | --- | --- |
+| [Backend](https://github.com/WmsL2/agentforge/actions/runs/47092921400/job/144206292324) | 1670 passed, **136 skipped**, 150 warnings; coverage 84.39% | Job success does not turn skipped cases into PASS |
+| [Frontend](https://github.com/WmsL2/agentforge/actions/runs/47092921400/job/144206292709) | Vitest 1054 passed / 43 files; Foundation Chromium 42 passed | Foundation controlled HTTP fixtures differ from connected service tests |
+| [Connected](https://github.com/WmsL2/agentforge/actions/runs/47092921400/job/144206292465) | 3 tests, zero failures/errors/skips; persistence 5/5 | Real connected CI; not production Compose, commercial Provider or manual demo |
+| [Security Scan](https://github.com/WmsL2/agentforge/actions/runs/47092921400/job/144206292660) | pip-audit: no known vulnerabilities found | Language dependency audit, not zero OS vulnerabilities |
+| [Docker](https://github.com/WmsL2/agentforge/actions/runs/47092921400/job/144207100847) | Actual backend build and Trivy execution PASS; 53 HIGH / 0 CRITICAL | Informational scan exit-code 0; no frontend image scan |
+
+These actual completed runs cover the integrated implementation. They are not a new CI run or local rerun for the current closeout documentation candidate. Final closeout commit/CI identities do not exist yet.
+
+### 5. Connected E2E evidence
+
+Actual #220 log JSON: OWNER, ADMIN and MEMBER each reached AUTHENTICATED_ME with HTTP 200. JUnit tests=3, failures=0, errors=0, skipped=0. Independent persistence groups document_index, membership_revocation, explicit_workflow, tool_workflow and provider_protocol each PASS. Provider counters: embeddings=5, plain_answers=1, tool_calls=2, tool_answers=2. The final log gate confirms Chromium and persisted scenario evidence passed.
+
+These verify real Knowledge lifecycle, explicit Workflow approval/resume, Agent knowledge-tool/membership revocation, DB state and deterministic Provider HTTP, not mock-only browser traffic. They do not prove production Compose networking/ingress, commercial model quality/availability or an executed manual local demonstration. Historical #217/#218 remain in earlier stages and demo documentation.
+
+### 6. Docker build and security remediation evidence
+
+**TARGETED REMEDIATION VERIFIED IN MAIN CI #220 BUILD AND SCAN SCOPE**
+
+The actual #220 trixie/amd64 security_base build logs show:
+
+```text
+Unpacking libzstd1:amd64 (1.5.7+dfsg-1+deb13u1) over (1.5.7+dfsg-1)
+Setting up libzstd1:amd64 (1.5.7+dfsg-1+deb13u1)
+libzstd1 security check: trixie 1.5.7+dfsg-1+deb13u1
+```
+
+The shared stage passes its mandatory Debian-version comparison. The same job builds, loads and scans the final agentforge:latest image; its Debian 13.8 scan no longer reports libzstd1/CVE-2026-124851. The maintainer accepts this scoped build/scan evidence and the limitations below.
+
+| Object | Observed identity |
+| --- | --- |
+| BuildKit base reference | python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 |
+| Exported image manifest | sha256:deab7b556bd21b396a3825b69fbd75dd75e89a376866de3b2fa49aaed602623f; descriptor media type application/vnd.oci.image.manifest.v1+json |
+| Exported config | sha256:70f6a2834c91253951909589a830614ff7cf0462c24ac44b5850c5141a4e7c37 |
+| Scan target | agentforge:latest; same job build/load/scan |
+| Observed distribution/platform | Debian 13.8 / trixie; amd64 package log and linux/amd64 provenance material |
+
+No independent final-image dpkg-query or complete native/bundled-library linkage check occurred. Base registry index versus platform manifest and runtime image ID remain independently unconfirmed; do not reinterpret action labels as such proof. Other custom production bases and frontend production image are unverified. This is not comprehensive production-image safety certification. No new local build, package upgrade, registry troubleshooting or scan was executed.
+
+### 7. 54-to-53 record-level comparison
+
+Both actual Docker logs (#218 job 143185527602 and #220 job 144207100847) were independently retrieved. The Unicode grid parser inherits merged cells per column and resets only fields with a horizontal separator; it retains the ncurses-bin inherited record. Normalized package/CVE/severity/status/installed/fixed-version rows were compared, not merely totals.
+
+| Metric | Result |
+| --- | ---: |
+| Historical #218 rows / HIGH / CRITICAL | 54 / 54 / 0 |
+| Current #220 rows / HIGH / CRITICAL | 53 / 53 / 0 |
+| Added rows | 0 |
+| Removed rows | 1: libzstd1 / CVE-2026-124851 / historical V35 |
+| Changed remaining rows | 0 |
+| Current affected / fix_deferred | 46 / 7 |
+| Current unique CVEs / binary packages | 13 / 21 |
+
+The freshly parsed #218 rows also exactly match the original 54-row historical inventory. Historical V01–V54 numbering/content is unchanged. V35 alone is resolved in the accepted #220 scope. All 53 remaining IDs below retain their scanner status, versions, exposure limitations and conditional maintainer deferral. No record is marked fixed, false-positive or inapplicable by risk acceptance. The parser, raw Docker logs, normalized inventories and comparison JSON are in the review ZIP.
+
+### 8. Approved maintainer decisions
+
+Approval authority is the user's explicit 2026-12-03 maintainer Release Closeout authorization, retained with review evidence; Codex approves no new exception.
+
+- **Compatibility:** accept Debian bookworm/trixie as current security build support; other distributions fail closed; no version/signature bypass.
+- **Target evidence:** accept Main #220 actual build/version-check/final-scan evidence for this engineering/portfolio release, including no independent final-image package/native-linkage inspection. Do not broaden to production certification.
+- **Remaining 53 HIGH:** conditional, time-limited deferral of exactly the enumerated current records. Risk owner **WmsL2**; re-review **before formal publication, no later than 2026-12-09**. Rationale: engineering/demo scope, no fixed version listed for these trixie records, retained non-root/isolation/input controls, avoiding unverified cross-distribution upgrades, and acknowledged actual attack-surface/native reachability gaps. Portfolio use is not a blanket exemption.
+- **Exclusions:** no approval for new vulnerabilities, newly confirmed fixes, changed environments, unverified production exposure or automatic extension after the deadline. Existing records remain affected/deferred and are not reclassified as harmless.
+- **P1-17:** accept deferral of cross-process storage quotas, global queue limits and global Provider spending ceilings, preserving existing local request/input/parser/Agent execution limits. No new billing/quota platform.
+- **Runtime:** accept Windows standalone packaging PARTIAL, production Compose/commercial smoke/complete paired DB-media restore/manual local demo NOT RUN. They remain in those states.
+
+The [release disposition table](../release-v0.13.md#security-findings-and-disposition) preserves all group Package/CVE/Vxx identities, exposure, uncertainty and mitigations. Group counts: util-linux 36, acl 1, ncurses 4, SQLite 3, OpenSSL 6, systemd 2, Perl 1, total 53. Every row below shares the exact WmsL2 conditional decision/deadline above; “—” is no displayed fixed version in #220, not missing data.
+
+| Historical ID | Package | CVE | Installed in #220 | Scanner status | Fixed version in #220 |
+| --- | --- | --- | --- | --- | --- |
+| **V01** | bsdutils | CVE-2026-76642 | `1:2.41.5-0+deb13u1` | affected | — |
+| **V02** | bsdutils | CVE-2026-78408 | `1:2.41.5-0+deb13u1` | affected | — |
+| **V03** | bsdutils | CVE-2026-78409 | `1:2.41.5-0+deb13u1` | affected | — |
+| **V04** | bsdutils | CVE-2026-78410 | `1:2.41.5-0+deb13u1` | affected | — |
+| **V05** | libacl1 | CVE-2026-54369 | `2.3.2-2+b1` | affected | — |
+| **V06** | libblkid1 | CVE-2026-76642 | `2.41.5-0+deb13u1` | affected | — |
+| **V07** | libblkid1 | CVE-2026-78408 | `2.41.5-0+deb13u1` | affected | — |
+| **V08** | libblkid1 | CVE-2026-78409 | `2.41.5-0+deb13u1` | affected | — |
+| **V09** | libblkid1 | CVE-2026-78410 | `2.41.5-0+deb13u1` | affected | — |
+| **V10** | liblastlog2-2 | CVE-2026-76642 | `2.41.5-0+deb13u1` | affected | — |
+| **V11** | liblastlog2-2 | CVE-2026-78408 | `2.41.5-0+deb13u1` | affected | — |
+| **V12** | liblastlog2-2 | CVE-2026-78409 | `2.41.5-0+deb13u1` | affected | — |
+| **V13** | liblastlog2-2 | CVE-2026-78410 | `2.41.5-0+deb13u1` | affected | — |
+| **V14** | libmount1 | CVE-2026-76642 | `2.41.5-0+deb13u1` | affected | — |
+| **V15** | libmount1 | CVE-2026-78408 | `2.41.5-0+deb13u1` | affected | — |
+| **V16** | libmount1 | CVE-2026-78409 | `2.41.5-0+deb13u1` | affected | — |
+| **V17** | libmount1 | CVE-2026-78410 | `2.41.5-0+deb13u1` | affected | — |
+| **V18** | libncursesw6 | CVE-2025-69720 | `6.5+20250216-2` | affected | — |
+| **V19** | libsmartcols1 | CVE-2026-76642 | `2.41.5-0+deb13u1` | affected | — |
+| **V20** | libsmartcols1 | CVE-2026-78408 | `2.41.5-0+deb13u1` | affected | — |
+| **V21** | libsmartcols1 | CVE-2026-78409 | `2.41.5-0+deb13u1` | affected | — |
+| **V22** | libsmartcols1 | CVE-2026-78410 | `2.41.5-0+deb13u1` | affected | — |
+| **V23** | libsqlite3-0 | CVE-2026-119373 | `3.46.1-7+deb13u2` | affected | — |
+| **V24** | libsqlite3-0 | CVE-2026-119374 | `3.46.1-7+deb13u2` | affected | — |
+| **V25** | libsqlite3-0 | CVE-2026-119379 | `3.46.1-7+deb13u2` | affected | — |
+| **V26** | libssl3t64 | CVE-2026-107494 | `3.5.9-1~deb13u1` | fix_deferred | — |
+| **V27** | libssl3t64 | CVE-2026-124709 | `3.5.9-1~deb13u1` | fix_deferred | — |
+| **V28** | libsystemd0 | CVE-2026-16742 | `257.13-1~deb13u1` | affected | — |
+| **V29** | libtinfo6 | CVE-2025-69720 | `6.5+20250216-2` | affected | — |
+| **V30** | libudev1 | CVE-2026-16742 | `257.13-1~deb13u1` | affected | — |
+| **V31** | libuuid1 | CVE-2026-76642 | `2.41.5-0+deb13u1` | affected | — |
+| **V32** | libuuid1 | CVE-2026-78408 | `2.41.5-0+deb13u1` | affected | — |
+| **V33** | libuuid1 | CVE-2026-78409 | `2.41.5-0+deb13u1` | affected | — |
+| **V34** | libuuid1 | CVE-2026-78410 | `2.41.5-0+deb13u1` | affected | — |
+| **V36** | login | CVE-2026-76642 | `1:4.16.0-2+really2.41.5-0+deb13u1` | affected | — |
+| **V37** | login | CVE-2026-78408 | `1:4.16.0-2+really2.41.5-0+deb13u1` | affected | — |
+| **V38** | login | CVE-2026-78409 | `1:4.16.0-2+really2.41.5-0+deb13u1` | affected | — |
+| **V39** | login | CVE-2026-78410 | `1:4.16.0-2+really2.41.5-0+deb13u1` | affected | — |
+| **V40** | mount | CVE-2026-76642 | `2.41.5-0+deb13u1` | affected | — |
+| **V41** | mount | CVE-2026-78408 | `2.41.5-0+deb13u1` | affected | — |
+| **V42** | mount | CVE-2026-78409 | `2.41.5-0+deb13u1` | affected | — |
+| **V43** | mount | CVE-2026-78410 | `2.41.5-0+deb13u1` | affected | — |
+| **V44** | ncurses-base | CVE-2025-69720 | `6.5+20250216-2` | affected | — |
+| **V45** | ncurses-bin | CVE-2025-69720 | `6.5+20250216-2` | affected | — |
+| **V46** | openssl | CVE-2026-107494 | `3.5.9-1~deb13u1` | fix_deferred | — |
+| **V47** | openssl | CVE-2026-124709 | `3.5.9-1~deb13u1` | fix_deferred | — |
+| **V48** | openssl-provider-legacy | CVE-2026-107494 | `3.5.9-1~deb13u1` | fix_deferred | — |
+| **V49** | openssl-provider-legacy | CVE-2026-124709 | `3.5.9-1~deb13u1` | fix_deferred | — |
+| **V50** | perl-base | CVE-2026-9538 | `5.40.1-6+deb13u1` | fix_deferred | — |
+| **V51** | util-linux | CVE-2026-76642 | `2.41.5-0+deb13u1` | affected | — |
+| **V52** | util-linux | CVE-2026-78408 | `2.41.5-0+deb13u1` | affected | — |
+| **V53** | util-linux | CVE-2026-78409 | `2.41.5-0+deb13u1` | affected | — |
+| **V54** | util-linux | CVE-2026-78410 | `2.41.5-0+deb13u1` | affected | — |
+
+### 9. Pre-release security re-review
+
+On **2026-12-03**, all 13 distinct remaining CVEs were newly checked against their original official Debian tracker URLs. This is a new retrieval, not reuse of the 2026-12-02 check. Results remain affected/no-dsa or fix_deferred/postponed with **no confirmed trixie fix and no change to the disposition**. Sid/unstable/forky fixes are not same-release fixes. No source was inaccessible or substituted with a guessed result; the stop condition was not triggered.
+
+| Official source | Source package | Current trixie source version | Scanner / Debian disposition | Re-review result |
+| --- | --- | --- | --- | --- |
+| [CVE-2026-76642](https://security-tracker.debian.org/tracker/CVE-2026-76642) | util-linux | 2.41.5-0+deb13u1 | affected / no-dsa | No confirmed trixie fix; no change to disposition |
+| [CVE-2026-78408](https://security-tracker.debian.org/tracker/CVE-2026-78408) | util-linux | 2.41.5-0+deb13u1 | affected / no-dsa | No confirmed trixie fix; no change to disposition |
+| [CVE-2026-78409](https://security-tracker.debian.org/tracker/CVE-2026-78409) | util-linux | 2.41.5-0+deb13u1 | affected / no-dsa | No confirmed trixie fix; no change to disposition |
+| [CVE-2026-78410](https://security-tracker.debian.org/tracker/CVE-2026-78410) | util-linux | 2.41.5-0+deb13u1 | affected / no-dsa | No confirmed trixie fix; no change to disposition |
+| [CVE-2026-54369](https://security-tracker.debian.org/tracker/CVE-2026-54369) | acl | 2.3.2-2 | affected / no-dsa | No confirmed trixie fix; no change to disposition |
+| [CVE-2025-69720](https://security-tracker.debian.org/tracker/CVE-2025-69720) | ncurses | 6.5+20250216-2 | affected / no-dsa | No confirmed trixie fix; no change to disposition |
+| [CVE-2026-119373](https://security-tracker.debian.org/tracker/CVE-2026-119373) | sqlite3 | 3.46.1-7+deb13u2 | affected / no-dsa | No confirmed trixie fix; no change to disposition |
+| [CVE-2026-119374](https://security-tracker.debian.org/tracker/CVE-2026-119374) | sqlite3 | 3.46.1-7+deb13u2 | affected / no-dsa | No confirmed trixie fix; no change to disposition |
+| [CVE-2026-119379](https://security-tracker.debian.org/tracker/CVE-2026-119379) | sqlite3 | 3.46.1-7+deb13u2 | affected / no-dsa | No confirmed trixie fix; no change to disposition |
+| [CVE-2026-107494](https://security-tracker.debian.org/tracker/CVE-2026-107494) | openssl | 3.5.9-1~deb13u1 (security: 3.5.7-1~deb13u3) | fix_deferred / postponed | No confirmed trixie fix; no change to disposition |
+| [CVE-2026-124709](https://security-tracker.debian.org/tracker/CVE-2026-124709) | openssl | 3.5.9-1~deb13u1 (security: 3.5.7-1~deb13u3) | fix_deferred / postponed | No confirmed trixie fix; no change to disposition |
+| [CVE-2026-16742](https://security-tracker.debian.org/tracker/CVE-2026-16742) | systemd | 257.13-1~deb13u1 | affected / no-dsa | No confirmed trixie fix; no change to disposition |
+| [CVE-2026-9538](https://security-tracker.debian.org/tracker/CVE-2026-9538) | perl | 5.40.1-6+deb13u1 | fix_deferred / postponed | No confirmed trixie fix; no change to disposition |
+
+Version cells are tracker source-package versions, which may omit a binary rebuild suffix. Scanner status and Debian policy labels remain distinct from fixability and maintainer acceptance. Official retrieval excerpts, dates/URLs and structured review results are included in the ZIP. This does not scan for every new vulnerability or pre-approve new fixes/exposure; confirm the decision remains valid at publication and stop for changes, with no automatic extension past 2026-12-09.
+
+### 10. Deferred verification and residual risks
+
+Independent final-image package/native-linkage checks, base index/platform/runtime-ID resolution, custom production-base verification and frontend production image scanning remain unverified. Non-root, isolation and input limits are mitigations, not exploitability verdicts. Windows standalone remains PARTIAL; production Compose, commercial smoke, complete paired restore and manual local demo remain NOT RUN, RPO/RTO unmeasured. Refresh/access/socket, bounded redaction, per-process metrics, cooperative cancellation and DB/filesystem transaction limits remain documented. These are accepted limitations/deferrals, not converted to PASS or generalized to new environments.
+
+### 11. Documentation changes
+
+Only README.md, SECURITY.md, docs/security.md, docs/deploy.md, docs/demo.md and docs/release-v0.13.md current summaries are updated; this report is append-only. They now record merged identity, #219/#220 actual CI, target evidence scope, current 53-record conditional decisions, today's official review, accepted compatibility/P1-17/deferred limits and incomplete publication gates. Earlier #217/#218 and Stage 2A/2B evidence remain explicitly historical. The release checklist checks only supported integration/review/decision facts; current closeout Final Source Review/commit/CI/tag/release remain unfinished. No final closeout commit, CI, tag or release date is fabricated.
+
+### 12. Verification results
+
+Read-only/static checks: exact initial clean baseline; remote/local tag and release absence; candidate/merge tree and file equivalence; PR/run/job metadata and selected raw logs; normalized 54-to-53 comparison; all 53 remaining IDs mapped exactly once with owner/deadline/limitations; all 13 official review sources covered; version metadata 0.13.0 and unchanged migration boundary; Markdown whitespace/headings/relative links and referenced paths; 801-line historical byte-prefix integrity; authorized file scope; git diff --check/stat/status; empty staging and final baseline refs. Final review artifacts include actual diff, SHA-256 manifest, verification JSON and official re-review evidence.
+
+All tracked index blob identities were recorded before edits as an equivalent Git/source snapshot. The unchanged baseline/index plus final working-tree diff restricted to the seven authorized documents prove no production source, tests, manifests/locks, frontend, migration, CI/Compose or private configuration edit. No local backend/frontend regression, browser E2E, build, scan, dependency install, DB/Redis, service, Docker/WSL or commercial Provider operation was run. #219/#220 results are independently read historical CI, not reruns here.
+
+### 13. Remaining release gates
+
+Final Source Review of this closeout document candidate is PENDING. Commit/push/PR operations need separate authorization and were not performed; future closeout-document CI must run against the actual future candidate and is not marked PASS. Maintain the risk review before formal publication and at latest 2026-12-09, stopping for new fixes/findings or changed exposure. Tag/GitHub Release are NOT AUTHORIZED; their identifiers/date remain absent. No missing pre-merge Final Source Review sign-off is backfilled and no Atomic 8 COMPLETE or v0.13.0 RELEASED claim is made.
+
+### 14. Final Git state
+
+main, HEAD/main/origin/main 43acc15cce69208cdd5604e1d5114a2be703f21c, tree 8d791c52bacf6d32c983fff12e5d7069d7c5c29a and peeled v0.12.0 remain unchanged. Exactly seven authorized documentation files are modified locally/unstaged; staging empty. The original 801-line report prefix is intact. No new tracked file or Git/runtime publication operation occurred. The review ZIP is ignored under .cache and contains all changed documents, full report, actual diff, file hashes, verification and official evidence.
+
+Await ChatGPT Atomic 8 Release Closeout Report Review.

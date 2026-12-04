@@ -132,14 +132,32 @@ Authorized PostgreSQL ownership and refresh-concurrency checks run in dedicated 
 Historical connected browser/worker/DB/deterministic-Provider integration passed in
 [PR CI #217](https://github.com/WmsL2/agentforge/actions/runs/46659556523) and
 [Main CI #218](https://github.com/WmsL2/agentforge/actions/runs/46800364629).
-These are the merged Atomic 7 baseline, not a new CI run for the 0.13.0 candidate.
+[Main CI #220](https://github.com/WmsL2/agentforge/actions/runs/47092921400/job/144206292465)
+also passed the three connected scenarios and all five independent persistence
+groups on the integrated v0.13.0 implementation. Earlier #217/#218 remain historical
+Atomic 7 evidence. #220 is not a CI run for these later closeout documentation edits.
 Current local full-stack/manual demo, effective image layers, production Compose,
 public TLS/DNS/proxy/firewall and commercial Provider validation remain NOT RUN.
 
-The historical backend image scan has 54 HIGH / 0 CRITICAL records. libzstd1 is
-**SOURCE REMEDIATION IMPLEMENTED — IMAGE VERIFICATION PENDING**; no reduced count
-or verified image fix is claimed. All remaining exceptions are
-**PENDING MAINTAINER APPROVAL**, with proposed owner WmsL2 plus a designated security
-reviewer and re-review by 2026-12-09 or an earlier formal release. This date grants
-no acceptance. See the [complete audit history](v0.13/atomic8-integration-release.md)
-and [record-mapped disposition proposal](release-v0.13.md#security-findings-and-disposition).
+Historical #218 has 54 HIGH / 0 CRITICAL; current #220 has **53 HIGH / 0 CRITICAL**.
+libzstd1 is **TARGETED REMEDIATION VERIFIED IN MAIN CI #220 BUILD AND SCAN SCOPE**:
+the security_base trixie package check succeeded and the same job's final-image
+scan removed only libzstd1/CVE-2026-124851 (V35). This is not an independent
+final-image dpkg/native-linkage check, custom-base validation or frontend image scan.
+
+The maintainer's 2026-12-03 closeout authorization approves bookworm/trixie support,
+the scoped target evidence and conditional time-limited deferral of the explicitly
+enumerated 53 remaining HIGH records. Risk owner: **WmsL2**. Re-review **before
+formal publication, no later than 2026-12-09**. This excludes new vulnerabilities,
+newly confirmed fixes, changed environments, unverified production exposure and
+automatic extension. Remaining records are not fixed, false positives or inapplicable.
+The 2026-12-03 official tracker re-review found no confirmed trixie fix/status change
+among those 13 CVEs; sid fixes are not trixie remediation.
+
+P1-17 cross-process storage, global queue and global Provider spending ceilings are
+accepted deferrals; local request/parser/Agent bounds remain. The maintainer also
+accepts Windows packaging PARTIAL and production Compose/commercial smoke/complete
+paired restore/manual local demo NOT RUN, without relabeling them PASS. These are
+recorded maintainer decisions, not new exceptions approved by Codex. See the
+[complete audit history](v0.13/atomic8-integration-release.md) and
+[record-mapped dispositions and re-review](release-v0.13.md#security-findings-and-disposition).

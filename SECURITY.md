@@ -58,7 +58,9 @@ Implementation details and limits: [security boundaries](docs/security.md),
 - **No 2FA / MFA** out of the box.
 - **No SAML / OIDC** beyond Google OAuth. Enterprise SSO needs custom IdP integration.
 - **Bounded log redaction** does not establish comprehensive PII protection; avoid logging credentials, raw exceptions and private content.
-- **Image remediation pending:** the historical Main CI #218 backend scan reported 54 HIGH / 0 CRITICAL. The libzstd1 source remediation is implemented, but the candidate image and rescan are NOT RUN. Remaining dispositions are PENDING MAINTAINER APPROVAL; no exception has been granted by these documents.
+- **Scoped image remediation:** historical Main #218 reported 54 HIGH / 0 CRITICAL; [Main #220](https://github.com/WmsL2/agentforge/actions/runs/47092921400/job/144207100847) reports 53 HIGH / 0 CRITICAL. libzstd1/CVE-2026-124851 is verified in that build-and-scan scope: security_base installed the fixed trixie version and the same job's final image scan no longer reports the target. Independent final-image dpkg/native-linkage inspection, custom production bases and frontend image scanning remain unverified.
+- **Approved with limitations:** on 2026-12-03 the maintainer approved conditional, time-limited deferral of the enumerated remaining 53 records, owned by WmsL2. Re-review is required before formal publication, no later than 2026-12-09. Approval excludes new vulnerabilities, newly confirmed fixes, changed environments, unverified production exposure and automatic extension. The remaining records are not fixed, false positives or inapplicable by this approval.
+- **Residual platform limits:** the maintainer accepted deferral of cross-process storage quotas, global queue limits and global Provider spending ceilings; existing local input/execution bounds remain. Production Compose, commercial smoke, complete paired restore and manual local demo stay NOT RUN; Windows standalone packaging stays PARTIAL.
 
 ## Vulnerability disposition policy
 
@@ -69,4 +71,4 @@ re-review date and an explicit maintainer decision. Trivy is informational;
 a successful job can contain vulnerabilities. Preserve its severity, exit-code,
 ignore settings and the existing pip-audit/required CI checks. See the
 [complete inventory and audit history](docs/v0.13/atomic8-integration-release.md)
-and [pending disposition proposal](docs/release-v0.13.md#security-findings-and-disposition).
+and [current scoped maintainer dispositions](docs/release-v0.13.md#security-findings-and-disposition).

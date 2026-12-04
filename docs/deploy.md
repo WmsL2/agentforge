@@ -45,10 +45,16 @@ A pinned base-image digest does not freeze subsequent security-package resolutio
 or make that upgrade fully reproducible. Do not bypass the version check or APT
 signature verification to make a build pass.
 
-Actual candidate images and custom production PYTHON_IMAGE references remain
-unverified; this source contract is not validation of every custom image. Actual
-image remediation is PENDING. Maintainer approval of the final compatibility scope
-and remaining risks is still pending. See [release preparation](release-v0.13.md).
+On 2026-12-03 the maintainer accepted bookworm/trixie as the current security build
+scope; other distributions remain fail-closed without version/signature bypasses.
+[Main CI #220](https://github.com/WmsL2/agentforge/actions/runs/47092921400/job/144207100847)
+actually built the trixie/amd64 backend, checked libzstd1 1.5.7+dfsg-1+deb13u1 in
+security_base and scanned the loaded final image without the target CVE record.
+The maintainer accepted this build-and-scan evidence and its limits for this release.
+No independent final-image package/native-linkage inspection was performed. Other
+custom production PYTHON_IMAGE references and full production Compose remain
+unverified; this does not validate every custom image or certify production safety.
+See [release preparation](release-v0.13.md).
 
 ## Artifact preparation, startup and updates
 
