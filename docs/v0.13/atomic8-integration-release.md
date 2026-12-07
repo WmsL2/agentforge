@@ -997,3 +997,562 @@ Final Source Review of this closeout document candidate is PENDING. Commit/push/
 main, HEAD/main/origin/main 43acc15cce69208cdd5604e1d5114a2be703f21c, tree 8d791c52bacf6d32c983fff12e5d7069d7c5c29a and peeled v0.12.0 remain unchanged. Exactly seven authorized documentation files are modified locally/unstaged; staging empty. The original 801-line report prefix is intact. No new tracked file or Git/runtime publication operation occurred. The review ZIP is ignored under .cache and contains all changed documents, full report, actual diff, file hashes, verification and official evidence.
 
 Await ChatGPT Atomic 8 Release Closeout Report Review.
+
+## Stage 4 — RF-02 Targeted OpenSSL Security Remediation
+
+Date: 2026-12-07 (Asia/Shanghai). Local source implementation and offline verification only.
+Maintainer selected Option A; ChatGPT Source Review PASS is a supplied authorization,
+not this agent's Final Source Review or image acceptance. Commit/push/merge/tag/release
+remain NOT AUTHORIZED. Atomic 8 is NOT COMPLETE; v0.13.0 is NOT RELEASED / release BLOCKED.
+**SOURCE REMEDIATION IMPLEMENTED — IMAGE VERIFICATION PENDING**.
+
+### 1. Exact baseline — PASS
+
+Repository D:\agent_project\agentforge, branch main. Before edits: clean worktree,
+empty staging. HEAD/main/origin/main: 6515696cef5619c21dacdc3573c173912e08bbd9;
+tree f9448638139e83b4738034bfbc3a2d5598229916. Peeled v0.12.0:
+6e4cca6bc188d829bc09431080b08ad86e37f3fb. Read-only GitHub metadata confirms
+[PR #48](https://github.com/WmsL2/agentforge/pull/48) merged at that HEAD,
+Main #222 successful, no v0.13.0 tag remotely or locally and no published v0.13.0
+Release. Baseline snapshots, index and hashes are in the ignored review evidence.
+
+Original report: 999 lines, 140602 bytes, SHA-256
+a366b3051287763d187b6a36a6087c4317de5de01230341a5c0a9d9896d1d69a;
+Git blob 50e6cbc6e79fb530b5d680de7dc3129c9d9b4aa5. All of these original bytes,
+including Stage 1/2A/2B/RF-01/Stage 3, remain the exact prefix. This section is appended.
+
+### 2. Main CI #222 evidence — historical PASS, candidate NOT RUN
+
+[Main #222](https://github.com/WmsL2/agentforge/actions/runs/47305666591) ran on
+2026-12-04 at baseline HEAD: completed success, 18/18 jobs succeeded. Metadata and
+actual Docker, frontend, connected and security logs were retrieved read-only in
+this task; backend actual-log summary was also retrieved and retained.
+
+| Historical check | Actual result | RF-02 boundary |
+| --- | --- | --- |
+| Backend | 1670 passed, 136 skipped, 150 warnings; coverage 84.39% | Historical only; skips are not PASS |
+| Frontend Vitest | 1054 passed / 43 files | Not rerun locally for RF-02 |
+| Foundation Chromium | 42 passed | Historical fixture-based browser evidence |
+| Connected Chromium | 3 tests; zero errors/failures/skips | Historical real-service evidence |
+| Independent persistence | 5/5 PASS: document_index, membership_revocation, explicit_workflow, tool_workflow, provider_protocol | Historical, not a new service operation |
+| pip-audit | No known vulnerabilities found | Python audit is not OS scan |
+| Docker / Trivy | Build PASS; 53 HIGH / 0 CRITICAL | Existing image, not RF-02 acceptance |
+
+Docker job [144948645321](https://github.com/WmsL2/agentforge/actions/runs/47305666591/job/144948645321)
+logs security_base RUN as step #10 followed by CACHED at 2026-12-04T09:22:32Z.
+That reuse does not establish a fresh OpenSSL upgrade. The scan still installed
+3.5.9-1~deb13u1. No CI, Docker, scan or service was triggered here.
+
+### 3. Record-level security comparison — PASS
+
+The full Unicode Trivy grid was parsed with inherited merged-cell values, using
+Package-CVE identity, severity, status, installed and fixed version. Compared with
+the retained #220 normalized inventory: 53 identities in each; added=0, removed=0,
+six changed status/fixed-version records, other 47 identical. libzstd1/CVE-2026-124851
+remains absent; historical V35 and all original 54 records remain in earlier evidence.
+
+| Historical IDs | Binary package | CVEs | #220 -> #222 status | Installed / available fix in #222 |
+| --- | --- | --- | --- | --- |
+| V26, V27 | libssl3t64 | CVE-2026-107494, CVE-2026-124709 | fix_deferred -> fixed | 3.5.9-1~deb13u1 / 3.5.10-1~deb13u1 |
+| V46, V47 | openssl | CVE-2026-107494, CVE-2026-124709 | fix_deferred -> fixed | 3.5.9-1~deb13u1 / 3.5.10-1~deb13u1 |
+| V48, V49 | openssl-provider-legacy | CVE-2026-107494, CVE-2026-124709 | fix_deferred -> fixed | 3.5.9-1~deb13u1 / 3.5.10-1~deb13u1 |
+
+Scanner fixed means an available fix, not that the installed image is repaired.
+The remaining 47 are 46 affected and one fix_deferred. They retain only the original
+conditional approval scope, not a new acceptance. No actual 47-HIGH scan is claimed.
+
+### 4. Official Debian verification — PASS (2026-12-07)
+
+Official sources were retrieved before implementation and excerpts retained:
+[DSA-6682-1](https://security-tracker.debian.org/tracker/DSA-6682-1),
+[CVE-2026-107494](https://security-tracker.debian.org/tracker/CVE-2026-107494),
+[CVE-2026-124709](https://security-tracker.debian.org/tracker/CVE-2026-124709),
+[openssl source](https://packages.debian.org/trixie/source/openssl),
+[libssl3t64](https://packages.debian.org/trixie/libssl3t64),
+[openssl](https://packages.debian.org/trixie/openssl),
+[openssl-provider-legacy](https://packages.debian.org/trixie/openssl-provider-legacy).
+The verified trixie floor is 3.5.10-1~deb13u1; all three binaries derive from openssl.
+The library depends on the legacy provider, and CLI/provider depend on libssl3t64;
+same-release dependency resolution is necessary. Metadata does not prove an actual
+candidate build or availability on every architecture/custom base.
+
+The fixed-version tables/notes identify bookworm as not affected by these two
+specific CVEs (vulnerable code absent / only affects >=3.5). No trixie 3.5/t64
+contract is imposed on bookworm. This does not clear every bookworm OpenSSL CVE.
+
+### 5. Remaining CVE re-review — PASS for dated read-only review
+
+All 11 official tracker pages were retrieved on 2026-12-07, independently of the
+historical 2026-12-03 review. No additional confirmed trixie fix or relevant status
+change was found. This is not a guarantee against new findings after this date.
+
+| Official tracker | Trixie source package/version | Dated disposition |
+| --- | --- | --- |
+| [CVE-2026-76642](https://security-tracker.debian.org/tracker/CVE-2026-76642) | util-linux 2.41.5-0+deb13u1 | vulnerable / no-dsa |
+| [CVE-2026-78408](https://security-tracker.debian.org/tracker/CVE-2026-78408) | util-linux 2.41.5-0+deb13u1 | vulnerable / no-dsa |
+| [CVE-2026-78409](https://security-tracker.debian.org/tracker/CVE-2026-78409) | util-linux 2.41.5-0+deb13u1 | vulnerable / no-dsa |
+| [CVE-2026-78410](https://security-tracker.debian.org/tracker/CVE-2026-78410) | util-linux 2.41.5-0+deb13u1 | vulnerable / no-dsa |
+| [CVE-2026-54369](https://security-tracker.debian.org/tracker/CVE-2026-54369) | acl 2.3.2-2 | vulnerable / no-dsa |
+| [CVE-2025-69720](https://security-tracker.debian.org/tracker/CVE-2025-69720) | ncurses 6.5+20250216-2 | vulnerable / no-dsa |
+| [CVE-2026-119373](https://security-tracker.debian.org/tracker/CVE-2026-119373) | sqlite3 3.46.1-7+deb13u2 | vulnerable / no-dsa |
+| [CVE-2026-119374](https://security-tracker.debian.org/tracker/CVE-2026-119374) | sqlite3 3.46.1-7+deb13u2 | vulnerable / no-dsa |
+| [CVE-2026-119379](https://security-tracker.debian.org/tracker/CVE-2026-119379) | sqlite3 3.46.1-7+deb13u2 | vulnerable / no-dsa |
+| [CVE-2026-16742](https://security-tracker.debian.org/tracker/CVE-2026-16742) | systemd 257.13-1~deb13u1 | vulnerable / no-dsa |
+| [CVE-2026-9538](https://security-tracker.debian.org/tracker/CVE-2026-9538) | perl 5.40.1-6+deb13u1 | vulnerable / postponed |
+
+No sid/forky fix is treated as a trixie patch. The 2026-12-09 re-review deadline is
+not renewed; newly fixable OpenSSL records are excluded from the December 3 approval.
+
+### 6. Source Review and implementation design
+
+Option A and supplied ChatGPT Source Review PASS authorize this minimal source
+slice. Only the existing shared security_base is extended; no architecture or
+package-management framework is introduced. Maximum eight authorized tracked
+files, all local/unstaged. Final candidate review and image acceptance remain pending.
+
+### 7. Dockerfile modifications
+
+Retain ARG PYTHON_IMAGE/UV_IMAGE, uv_binary, builder/runtime, frozen/no-dev installs,
+explicit COPY, non-root appuser, healthcheck and startup. Bookworm libzstd1 floor
+remains 1.5.4+dfsg2-5+deb12u1; trixie remains 1.5.7+dfsg-1+deb13u1. Unknown
+releases fail closed. Trixie adds the three-package OpenSSL floor 3.5.10-1~deb13u1.
+
+Two successful full dpkg-query snapshots distinguish a genuinely absent optional
+target from query failure. Exact target rows require installed state and a nonempty
+version; duplicates/inconsistent state abort. libzstd1 remains mandatory. The loop
+records originals and logs installed/absent targets, compares with real Debian
+dpkg --compare-versions and selects only installed below-floor targets. Comparison
+errors other than ordinary less-than abort. No lexical/Python/OpenSSL CLI substitute.
+
+One targeted signed same-release Debian Security transaction upgrades selected
+targets with necessary dependencies. The existing isolated sources/lists, keyring,
+APT::Update::Error-Mode=any, --no-install-recommends, --only-upgrade and --no-remove
+remain. Compliant targets avoid repository updates; absent optional targets are not
+selected. No broad upgrade, mixed suite, third-party deb, signature bypass or
+downgrade permission is added. Update/install failures explicitly abort.
+
+Final re-query checks each originally installed target including libzstd1 for
+installed state, applicable floor and version >= its original version. Removal,
+downgrade (even to an above-floor version), query/check failure abort. Final logs
+identify distribution, package and version. Upgrade/check/cleanup remain one RUN.
+The changed RUN changes the relevant build instruction/cache identity; no permanent
+timestamp or global cache disable is introduced. An actual cache outcome is untested.
+
+### 8. Deployment contract and behavior tests
+
+Preserved existing deployment/Make/non-root/frozen/COPY/build-context guarantees;
+adapted the libzstd-specific static assertions to the expanded implementation.
+Added 24 deterministic parameterized cases executing extracted actual RUN shell
+with synthetic os-release and fake dpkg-query/dpkg/apt-get/rm; all writes are owned
+temporary paths. Fake Debian comparisons use explicitly ranked fixture versions,
+not a purported Debian parser. No host package manager or Docker is executed.
+
+Coverage includes bookworm compliant/old, trixie compliant/old/all-old, mixed/newer,
+optional/all-OpenSSL absence, mandatory zstd absence, initial/final query errors,
+inconsistent/duplicate states, comparison error, update/install failures, install
+failure after applying versions, insufficient post-version, removal, downgrade,
+unknown suite and independent zstd insufficient/removal regression cases.
+
+Four isolated mutations were detected by actual behavioral assertions: removed
+OpenSSL group, floor lowered to 3.5.9, bypassed install failure after fake application,
+and bypassed update failure. Candidate source SHA remained unchanged by mutations.
+
+### 9. Local verification — PASS with explicit limits
+
+Executed using existing backend/.venv and the synthetic offline launcher; no
+dependencies installed/updated. Full commands, stdout/stderr and exit codes are
+retained as rf02-*.json/log under the review evidence.
+
+```powershell
+$env:ATOMIC4_RESULT='rf02-regression-final'
+python .cache/atomic4-offline/run.py pytest tests/core/test_deployment_contract.py tests/test_version.py tests/core/test_atomic6_security.py tests/core/test_config.py tests/core/test_operational_observability.py -q --tb=short -p no:cacheprovider --basetemp=D:/agent_project/agentforge/.cache/atomic8-rf02-openssl/regression-final-temp
+python .cache/atomic4-offline/run.py ruff.exe check app tests cli
+python .cache/atomic4-offline/run.py ruff.exe format --check app tests cli
+python .cache/atomic4-offline/run.py ty.exe check
+backend/.venv/Scripts/python.exe .cache/atomic8-rf02-openssl/negative_checks.py
+backend/.venv/Scripts/python.exe .cache/atomic8-rf02-openssl/verify.py --final
+git diff --check
+git status --short
+```
+
+| Check | Exit / actual result | Classification |
+| --- | --- | --- |
+| Final five-file offline pytest | 0; 341 passed, 54 Pydantic deprecation warnings | PASS |
+| Focused static/behavior check | 0; 26 passed, 43 deselected | PASS; included again in full relevant suite |
+| Ruff check app tests cli | 0; all checks passed | PASS |
+| Ruff format --check app tests cli | 0; 517 files already formatted | PASS |
+| ty check | 0; two existing workflow durability/executor warnings | PASS with warnings, not a clean diagnostic claim |
+| Git sh -n, actual extracted RUN | 0 | PASS syntax only |
+| Controlled mutations | 0 runner; 4/4 assertion failures detected | PASS negative verification |
+| AST/added Markdown whitespace/new relative paths and anchors | 0 validator | PASS |
+| Exact prefix/allowed scope/index/refs/git diff --check | 0 validator | PASS |
+| Actual RF-02 Docker build/Trivy/package inspection/full CI | Not executed | NOT RUN / image acceptance PENDING |
+
+Initial focused run failed (9 failed, 17 passed, 43 deselected) because a Windows
+drive path was placed directly in POSIX PATH; the test fixture now uses cygpath.
+Failure cases also assert their injected failure stage was reached, preventing an
+early missing-command failure from passing accidentally. Ruff initially found one
+C408 dict-literal issue; corrected and rerun. These failures are not hidden or
+reported as source/image failures. Final full relevant suite used the corrected file.
+
+Shell behavior was permitted outside sandbox for Git sh child-process support;
+only fake commands ran. Full backend/frontend CI remains required on the future
+committed candidate. Historical #222 counts are not RF-02 test results.
+
+### 10. Documentation changes
+
+README, SECURITY, docs/security.md, docs/deploy.md and docs/release-v0.13.md now
+record #222's six newly fixable records, official DSA/floor, bookworm distinction,
+shared three-package checks, retained zstd floors and image PENDING status. They
+preserve #218/#220 history, December 3 original decision, unchanged December 9
+deadline, P1-17 and deferred operational checks. The current OpenSSL disposition
+row supersedes its old unavailable-fix state; no new risk exception is granted.
+47 HIGH is only conditional on six removals and no other finding changes.
+
+### 11. Preservation checks — PASS
+
+The original 999-line/140602-byte report is an exact byte prefix with the SHA/blob
+recorded above. Earlier reports are not regenerated. Git diff outside the eight
+authorized paths is empty. Full staged index listing is unchanged and staging is
+empty. Business source, tests outside the one allowed file, migrations, lockfiles,
+version metadata, frontend, Compose, Actions workflow and existing scan policy
+remain unchanged. All candidate SHA-256 values, exact diffs and before snapshots
+are provided separately in the review ZIP; this report does not hash itself.
+
+### 12. Actual image verification plan — NOT RUN
+
+After separate review and Git authorization, existing future Main CI must run the
+full required gates and build the actual candidate. Identify suite/architecture,
+base ref and whether the new security RUN executed or reused cache. For the default
+CI image require final installed-state/version logs for libzstd1 and all three
+OpenSSL packages at their applicable floors. Tie build execution/cache evidence
+to exported final image identity and its actual unchanged-policy Trivy scan.
+
+Confirm the six exact OpenSSL Package-CVE records disappear and libzstd1 remains
+absent; compare every remaining record and any new findings. 47 HIGH is an expected
+result only if these six disappear and nothing else changes. Cached reuse alone
+is not fresh package-upgrade evidence. Independent image/package/native-linkage
+inspection, cache recovery or custom-base verification requires separate authority.
+No Docker/WSL/APT/registry/runtime operation is authorized or performed locally.
+
+### 13. Remaining risks and publication gates — BLOCKED
+
+Six newly fixable HIGH records still lack actual candidate remediation evidence;
+the old conditional approval does not cover them. Other 47 retain only the original
+scope and WmsL2 ownership, re-review before formal publication and no later than
+2026-12-09, without renewal. New fixes/findings/exposure changes require stop/review.
+RF-02 report/Final Source Review, separate Git authorization and future full CI/
+image scan remain pending. Tag and GitHub Release require explicit authorization.
+
+P1-17 global storage/queue/Provider ceilings, Windows packaging PARTIAL, production
+Compose/commercial smoke/paired restore/manual demo NOT RUN remain unchanged.
+Independent image/native/bundled linkage/custom-base/frontend-image checks remain
+unverified. No release-ready, Atomic 8 COMPLETE or publication declaration is made.
+
+### 14. Final Git state
+
+Branch main; HEAD/main/origin/main 6515696cef5619c21dacdc3573c173912e08bbd9 and
+tree f9448638139e83b4738034bfbc3a2d5598229916 unchanged. Peeled v0.12.0 remains
+6e4cca6bc188d829bc09431080b08ad86e37f3fb. Exactly eight authorized files modified
+locally/unstaged; no staged entries/new tracked files, branch switch, commit, push,
+merge, PR operation, CI trigger, tag or Release. Review ZIP/evidence are ignored
+under .cache/atomic8-rf02-openssl. Actual final stat/status/hashes are packaged.
+
+Await ChatGPT Atomic 8 RF-02 Report Review.
+
+## Stage 4 — RF-02 Review Fix 1
+
+Date: 2026-12-07 (Asia/Shanghai). RF-02 Report Review: REVIEW FIX REQUIRED.
+Finding RF02-RV01: incomplete post-transaction target package verification.
+**SOURCE REMEDIATION IMPLEMENTED — IMAGE VERIFICATION PENDING**.
+Release remains BLOCKED / NOT RELEASED. No Git or release operation is authorized.
+
+### 1. Revised baseline verification — PASS
+
+Accepted the existing RF-02 candidate rather than requiring a clean worktree.
+All eight candidate SHA-256 values matched the previous RF-02 manifest before edits.
+Branch main; HEAD/main/origin/main 6515696cef5619c21dacdc3573c173912e08bbd9;
+tree f9448638139e83b4738034bfbc3a2d5598229916; peeled v0.12.0 remains
+6e4cca6bc188d829bc09431080b08ad86e37f3fb. Exactly eight expected unstaged
+paths, empty staging. No candidate was reverted or regenerated.
+
+Report before this append: 1261 lines, 157690 bytes, SHA-256
+800bdd5820ad615373d9ac9af3ecc57161b0941acfefc8d0ca4ae0e16a83a698.
+Those exact bytes remain the prefix, including the original 999-line history.
+The previous RF-02 ZIP remains byte-identical with SHA-256
+4872eaef561f06b68fb220404ee8d3e6543c9e3c2f45fbc3bb9420c06f498a72.
+
+### 2. RF02-RV01 reproduction — reproduced before source fix
+
+Extended only the controlled fake APT model and tests first. The actual extracted
+pre-fix Dockerfile RUN upgraded an old installed libssl3t64 while dependency
+resolution introduced initially absent openssl-provider-legacy at 3.5.9-1~deb13u1.
+The shell returned 0, omitted final provider verification and the new below-floor
+test failed as expected: pytest exit 1, one failed, 72 deselected, 54 warnings.
+This is synthetic control-flow evidence, not proof of that actual Debian dependency
+combination. No real APT, Docker, WSL or host package operation was performed.
+
+### 3. Minimal source fix
+
+After the existing successful final dpkg-query snapshot, enumerate libzstd1 and
+the complete applicable OpenSSL target group instead of only originally installed
+rows. Look up the original version to preserve removal and no-downgrade guards.
+Every final installed target must pass installed-state validation and its Debian
+version floor, including a target introduced by dependencies. An initially absent
+optional target may remain absent with an explicit final-absence log; an originally
+installed target or mandatory libzstd1 may not disappear. Query failures and
+inconsistent states remain fail-closed. No extra snapshot, duplicate floor pass,
+explicit optional-package installation or new abstraction is introduced.
+
+Initial inspection, selected upgrade arguments, signature/source/suite constraints,
+both libzstd1 floors, the trixie OpenSSL floor and group, all build stages, shared
+single RUN, non-root, frozen dependencies, COPY, healthcheck and startup are retained.
+
+### 4. Added behavior tests
+
+All prior 24 cases retained; four added: dependency-at-floor (PASS), dependency-newer
+(PASS), dependency-below-floor (abort), dependency-inconsistent-state (abort).
+Existing optional-absence cases now require explicit final-absence logs. Successful
+introduced targets require package/version-specific final verification output.
+All four introduced-target cases assert the provider was not explicitly selected
+in the APT transaction. Existing removal, downgrade, floor, and final-query failure
+cases remain in the executed suite. Total behavior scenarios: 28.
+
+### 5. Mutation verification — PASS
+
+Repeated all four prior mutations: removed OpenSSL group, weakened floor, bypassed
+APT update failure and bypassed APT install failure. Added a fifth mutation reverting
+only final enumeration to the original installed inventory, while retaining checks
+for originally installed packages. The below-floor dependency test detects it:
+mutant shell incorrectly returns 0 and the test assertion fails. All 5/5 detected;
+candidate Dockerfile SHA remained unchanged by isolated temporary-copy mutations.
+
+### 6. Actual regression results
+
+```powershell
+$env:ATOMIC4_RESULT='rf02-rf1-regression'
+python .cache/atomic4-offline/run.py pytest tests/core/test_deployment_contract.py tests/test_version.py tests/core/test_atomic6_security.py tests/core/test_config.py tests/core/test_operational_observability.py -q --tb=short -p no:cacheprovider --basetemp=D:/agent_project/agentforge/.cache/atomic8-rf02-rf1/regression-temp
+python .cache/atomic4-offline/run.py ruff.exe check app tests cli
+python .cache/atomic4-offline/run.py ruff.exe format --check app tests cli
+python .cache/atomic4-offline/run.py ty.exe check
+backend/.venv/Scripts/python.exe .cache/atomic8-rf02-rf1/negative_checks.py
+backend/.venv/Scripts/python.exe .cache/atomic8-rf02-rf1/finalize.py
+git diff --check
+git status --short
+```
+
+| Check | Actual result | Classification |
+| --- | --- | --- |
+| Same five-file regression selection | Exit 0; 345 passed, 54 Pydantic warnings | PASS; includes full deployment, all behavior and version tests |
+| Ruff check | Exit 0; all checks passed | PASS |
+| Ruff format --check | Exit 0; 517 files already formatted | PASS |
+| ty check | Exit 0; two existing durability/executor warnings | PASS with warnings |
+| Actual extracted RUN / Git sh -n | Exit 0 | PASS syntax only |
+| Existing and new mutations | Runner exit 0; 5/5 detected | PASS |
+| Scope/index/refs/history/added whitespace/relative links/git diff --check | Final validator exit 0 | PASS |
+| Actual Docker/APT/Trivy/runtime/new CI | Not executed | NOT RUN |
+
+Full commands, outputs and exit codes, including the intentional pre-fix failure,
+are retained. The prior 341-test result remains historical, not relabeled as this
+run. No dependencies were installed/updated and no unrelated test was changed.
+
+### 7. Documentation and historical preservation
+
+Only four existing current contract descriptions changed: SECURITY.md,
+docs/security.md, docs/deploy.md and docs/release-v0.13.md now describe complete
+final target verification, dependency-introduced targets and explicit final absence.
+README.md is byte-identical to the accepted RF-02 candidate. The existing 1261-line
+report is preserved as an exact byte prefix; this section alone is appended.
+The 2026-12-07 official CVE review remains dated historical evidence, not rerun.
+No unrelated security audit, risk exception or deadline extension occurred.
+
+### 8. Updated candidate hashes and review evidence
+
+The seven non-report candidate hashes (including unchanged README) are:
+
+```text
+6e00b802a9ceb4d208e0f5e1c1e31a648a136d66b8f0ba70c4ea3e4b4f45b389  README.md
+067ff804b950f9f0f6a03dd5559ec3d697ab738b2063d767e2e272a0e6a4e26f  SECURITY.md
+d8f3d5156c0858c4b68a5f23e86577ee76619bdda4b329e0869d4782e91ccbc0  backend/Dockerfile
+f3e41117c132f53d0524e418506fd57de6f51111f5e8b753643f868d0734f33e  backend/tests/core/test_deployment_contract.py
+b931e4bda326dd75d665e15be50f3e4b20420a218aa404a6025a0c340ef7ffaa  docs/deploy.md
+f0ea7a604dab0056f944fcd3a0cbd9669430b4194df58ad312b72d9d85927472  docs/release-v0.13.md
+0232f27090c52e4f25f0274556d0d50271458993ece72c56cce00d1ff3c4ccab  docs/security.md
+```
+
+The final report hash is in SHA256SUMS-candidates.txt and verification.json to
+avoid a self-referential hash. The new ignored review ZIP under
+.cache/atomic8-rf02-rf1 contains all eight final candidates, before snapshots,
+complete cumulative and incremental diffs, full report, baseline/hash manifests,
+red reproduction, final tests, shell/mutations, preservation results and the
+unchanged prior ZIP. The previous RF-02 ZIP and all previous evidence are retained.
+
+### 9. Final Git state and remaining release gates
+
+All eight cumulative RF-02 candidate paths remain local/unstaged; only seven receive
+an incremental change in this review fix. Staging/index and baseline refs are
+unchanged; no unrelated tracked diff or new untracked file. No branch/add/commit/
+push/merge/PR/Actions/tag/Release operation. No service or real data operation.
+Actual image remediation, future full candidate CI/build/unchanged-policy scan and
+review remain pending; source/synthetic checks are not image acceptance. The six
+OpenSSL records are not covered by the old deferral. The other 47 retain only their
+original scope, owner WmsL2 and pre-publication/no-later-than-2026-12-09 review.
+No actual 47-HIGH scan or new official CVE re-review is claimed. P1-17 and all
+previous operational deferrals remain unchanged. Atomic 8 is NOT COMPLETE.
+
+Await ChatGPT Atomic 8 RF-02 Review Fix 1 Report Review.
+
+## Stage 5 — RF-03 Targeted Python Dependency Security Remediation
+
+Date: 2026-12-07 (Asia/Shanghai). Local lockfile remediation; future PR CI pending.
+Release BLOCKED; no commit/push/merge/PR modification/Actions/tag/Release authorized.
+
+### 1. Baseline Verification — PASS
+
+Branch review/v013-atomic8-rf02-openssl; HEAD/origin review branch
+1be217bbb7cac3800aabf22b96d18397c5899dbb, tree ce4130e7e0823c75ea5e28be8c46c9756c30cbd4.
+main/origin/main 6515696cef5619c21dacdc3573c173912e08bbd9. Initial worktree clean,
+staging empty. Connected GitHub metadata confirms PR #49 OPEN, not merged, matching
+head/base refs. uv.lock blob 58efd17978106df9bb3345731bd00b187c4a456a.
+The existing 1403-line report SHA-256 is
+7d39b325f334baf1f5e9bbdac4b567574fdea91791c71af8e8776b198ff09f40 and remains an exact byte prefix.
+
+### 2. CI Failure Evidence
+
+[CI #223](https://github.com/WmsL2/agentforge/actions/runs/47766112632),
+[Security job](https://github.com/WmsL2/agentforge/actions/runs/47766112632/job/146451552571):
+actual retrieved log reports 30 known vulnerabilities in filelock 4.2.4 and pip-audit
+exit 1. 29 records list 4.3.0; CVE-2026-144405 lists 4.2.12. Full original log is
+retained without dropping records. This is not RF-02 Dockerfile execution failure.
+
+### 3. Official Advisory Verification — PASS for dated query
+
+Queried official OSV API for filelock 4.2.4 and 4.3.0 on 2026-12-07. The former
+returned exactly the same 30 CVE identities as CI; each official affected range
+matches the fixed version below. None is withdrawn. The 4.3.0 query returned no
+known records. GitHub reviewed database severity fields classify 25 LOW and five
+MODERATE; these are not 30 HIGH findings. Complete OSV records and matrix retained.
+
+| CVE | Official OSV/GHSA record | Severity | Fixed version |
+| --- | --- | --- | --- |
+| CVE-2026-144395 | [GHSA-22wc-j8c9-7gxg](https://osv.dev/vulnerability/GHSA-22wc-j8c9-7gxg) | MODERATE | 4.3.0 |
+| CVE-2026-144405 | [GHSA-386w-3w6q-9c53](https://osv.dev/vulnerability/GHSA-386w-3w6q-9c53) | LOW | 4.2.12 |
+| CVE-2026-144339 | [GHSA-57mc-wxv7-332q](https://osv.dev/vulnerability/GHSA-57mc-wxv7-332q) | LOW | 4.3.0 |
+| CVE-2026-144338 | [GHSA-5qxg-3g64-7g62](https://osv.dev/vulnerability/GHSA-5qxg-3g64-7g62) | LOW | 4.3.0 |
+| CVE-2026-144351 | [GHSA-69rv-9gxw-r2jh](https://osv.dev/vulnerability/GHSA-69rv-9gxw-r2jh) | LOW | 4.3.0 |
+| CVE-2026-144389 | [GHSA-6hxh-7x44-pwfg](https://osv.dev/vulnerability/GHSA-6hxh-7x44-pwfg) | LOW | 4.3.0 |
+| CVE-2026-144403 | [GHSA-6w8w-m5rc-xhvp](https://osv.dev/vulnerability/GHSA-6w8w-m5rc-xhvp) | LOW | 4.3.0 |
+| CVE-2026-144382 | [GHSA-7mx6-8qvh-pvc4](https://osv.dev/vulnerability/GHSA-7mx6-8qvh-pvc4) | LOW | 4.3.0 |
+| CVE-2026-144388 | [GHSA-8f2v-28m2-26xx](https://osv.dev/vulnerability/GHSA-8f2v-28m2-26xx) | LOW | 4.3.0 |
+| CVE-2026-144383 | [GHSA-8gxc-gmm5-cjc4](https://osv.dev/vulnerability/GHSA-8gxc-gmm5-cjc4) | LOW | 4.3.0 |
+| CVE-2026-144340 | [GHSA-c7vg-7rqj-fjhq](https://osv.dev/vulnerability/GHSA-c7vg-7rqj-fjhq) | MODERATE | 4.3.0 |
+| CVE-2026-144335 | [GHSA-cx2x-xp53-fq3w](https://osv.dev/vulnerability/GHSA-cx2x-xp53-fq3w) | MODERATE | 4.3.0 |
+| CVE-2026-144392 | [GHSA-f37p-fqrx-f498](https://osv.dev/vulnerability/GHSA-f37p-fqrx-f498) | LOW | 4.3.0 |
+| CVE-2026-144333 | [GHSA-f65c-c2qh-wf3m](https://osv.dev/vulnerability/GHSA-f65c-c2qh-wf3m) | LOW | 4.3.0 |
+| CVE-2026-144394 | [GHSA-fff3-xpx8-wvvv](https://osv.dev/vulnerability/GHSA-fff3-xpx8-wvvv) | LOW | 4.3.0 |
+| CVE-2026-144334 | [GHSA-fmp2-7mgr-gp5h](https://osv.dev/vulnerability/GHSA-fmp2-7mgr-gp5h) | MODERATE | 4.3.0 |
+| CVE-2026-144381 | [GHSA-gqj6-5294-r46r](https://osv.dev/vulnerability/GHSA-gqj6-5294-r46r) | LOW | 4.3.0 |
+| CVE-2026-144350 | [GHSA-gvhc-qmqx-22pq](https://osv.dev/vulnerability/GHSA-gvhc-qmqx-22pq) | LOW | 4.3.0 |
+| CVE-2026-144384 | [GHSA-h4mc-mqxc-5vrm](https://osv.dev/vulnerability/GHSA-h4mc-mqxc-5vrm) | LOW | 4.3.0 |
+| CVE-2026-144353 | [GHSA-hjx8-83j4-9x3q](https://osv.dev/vulnerability/GHSA-hjx8-83j4-9x3q) | LOW | 4.3.0 |
+| CVE-2026-144387 | [GHSA-j77v-qg7h-37qr](https://osv.dev/vulnerability/GHSA-j77v-qg7h-37qr) | LOW | 4.3.0 |
+| CVE-2026-144349 | [GHSA-jcf5-mpj4-xfg8](https://osv.dev/vulnerability/GHSA-jcf5-mpj4-xfg8) | MODERATE | 4.3.0 |
+| CVE-2026-144342 | [GHSA-jcqr-c9r9-vgjh](https://osv.dev/vulnerability/GHSA-jcqr-c9r9-vgjh) | LOW | 4.3.0 |
+| CVE-2026-144393 | [GHSA-jw9g-h6rh-jp8v](https://osv.dev/vulnerability/GHSA-jw9g-h6rh-jp8v) | LOW | 4.3.0 |
+| CVE-2026-144391 | [GHSA-q5j8-xrw5-8mhf](https://osv.dev/vulnerability/GHSA-q5j8-xrw5-8mhf) | LOW | 4.3.0 |
+| CVE-2026-144336 | [GHSA-qg3h-xpfc-449f](https://osv.dev/vulnerability/GHSA-qg3h-xpfc-449f) | LOW | 4.3.0 |
+| CVE-2026-144404 | [GHSA-qhq2-c99f-cqjv](https://osv.dev/vulnerability/GHSA-qhq2-c99f-cqjv) | LOW | 4.3.0 |
+| CVE-2026-144352 | [GHSA-v72p-9mx4-gh3c](https://osv.dev/vulnerability/GHSA-v72p-9mx4-gh3c) | LOW | 4.3.0 |
+| CVE-2026-144385 | [GHSA-vggp-mrgc-7g8j](https://osv.dev/vulnerability/GHSA-vggp-mrgc-7g8j) | LOW | 4.3.0 |
+| CVE-2026-144386 | [GHSA-x3f4-g3q6-f985](https://osv.dev/vulnerability/GHSA-x3f4-g3q6-f985) | LOW | 4.3.0 |
+
+Also retrieved [PyPI 4.3.0](https://pypi.org/project/filelock/4.3.0/),
+[release notes](https://github.com/tox-dev/filelock/releases/tag/4.3.0), and
+[upstream advisories](https://github.com/tox-dev/filelock/security/advisories).
+PyPI JSON confirms version/artifacts not yanked, Python >=3.11, no runtime Requires-Dist
+and no listed vulnerabilities. Project requires Python >=3.12. Release notes document
+Windows timeout/release behavior and POSIX subinterpreter limitations; local imports
+and dependency checks below pass, without claiming all platforms/consumers tested.
+GitHub unauthenticated API advisory/PR queries hit 403 rate limiting; official OSV
+records and the connected GitHub PR metadata supplied the required evidence instead.
+
+### 4. Dependency Graph Analysis
+
+Executed locked dev and no-dev trees. Dev chain remains project dev -> pre-commit
+4.6.2 -> virtualenv 21.14.13 -> filelock 4.3.0, with virtualenv -> python-discovery
+1.6.3 -> filelock also present. No-dev resolved tree contains no filelock. This is
+dependency selection evidence, not proof about any actual production environment.
+
+### 5. Exact Lockfile Changes
+
+Used uv 0.12.5 targeted --upgrade-package "filelock==4.3.0" with the backend project,
+trusted https://pypi.org/simple and unchanged TLS/hash verification. uv lock --check
+also executed inside backend, exit 0. Only filelock version and its official sdist/
+wheel URL/hash/size/upload metadata changed; hashes match retrieved PyPI JSON.
+No direct dependency, pyproject.toml or project version change. Full actual patch retained.
+
+### 6. Before/After Package Inventory
+
+Parsed both TOML files: 129 package records before and after. Exactly one record
+changed (filelock 4.2.4 -> 4.3.0); other 128 records exactly equal, including version,
+dependencies, sources, artifacts and hashes. All non-package top-level lock metadata
+unchanged. Project remains 0.13.0. No solver scope expansion.
+
+### 7. Dependency Compatibility
+
+uv sync --locked --dev synchronized the controlled existing backend/.venv. Installed
+filelock 4.3.0 matches lock. uv pip check checked 127 packages: all compatible.
+Actual imports and version commands pass for pre-commit 4.6.2 and virtualenv 21.14.13;
+python-discovery stays 1.6.3. No external hooks installed. Exact sync removed previously
+unlocked audit-tool dependencies from the project environment; those were not project
+lock changes. pip-audit was run separately in an isolated uvx environment.
+
+### 8. Local Test Results
+
+Same five-file regression: deployment contract, test_version, atomic6 security,
+config and operational observability: exit 0, 345 passed, 54 Pydantic warnings.
+Ruff check app tests cli: exit 0 PASS. Ruff format --check: exit 0, 517 formatted.
+ty check: exit 0 with the same two existing durability/executor warnings.
+git diff --check and authorized-scope/prefix checks PASS. All actual outputs retained.
+An initial uv tree attempt encountered sandbox cache permission errors and two snapshot
+copies used the wrong working-directory-relative path; no source was changed by them.
+Snapshots were then captured correctly; successful uv operations used an owned cache
+with authorized network access. No dependency gate or TLS check was bypassed.
+
+### 9. Security Audit Results — local PASS, future CI PENDING
+
+CI-matching pip-audit 2.10.1 ran via isolated uvx against actual synchronized project
+site-packages: exit 0, No known vulnerabilities found. JSON contains 127 dependencies,
+zero vulnerability entries; filelock 4.3.0 explicitly has an empty vulnerability list.
+All original 30 CVEs absent; no new local audit findings. This does not establish
+future PR CI PASS or an OS/container scan. No audit severity/ignore/exit policy changed.
+
+### 10. Documentation and History Preservation
+
+Only release preparation summary and this append updated besides uv.lock. All prior
+1403 report lines preserved byte-for-byte, including RF-02/RV01. Existing review ZIPs
+and dated official Debian evidence retained. No repeated OpenSSL implementation.
+OpenSSL remains SOURCE REMEDIATION IMPLEMENTED — IMAGE VERIFICATION PENDING.
+Original risk review deadline remains 2026-12-09; no renewed exception.
+
+### 11. Actual Diff and SHA-256 Manifest
+
+Review ZIP under .cache/atomic8-rf03-filelock contains candidate files, full report,
+original log, all 30 official records, lock inventory comparison, actual patch,
+tests/audit/tree evidence and final SHA-256 manifest. Report hash is external to
+avoid self-reference. All files outside the six authorized paths unchanged, notably
+Dockerfile, deployment tests, pyproject, app, migrations, frontend, Compose and CI.
+
+### 12. Final Git State
+
+Original branch/HEAD/tree/main refs unchanged; staging empty. Only uv.lock,
+docs/release-v0.13.md and this report modified locally/unstaged. No Git publication,
+Docker, WSL, APT, services, database or commercial Provider operations performed.
+
+### 13. Remaining Release Gates
+
+RF-03 review, separate Git authority and actual future PR Security Scan/full CI must
+pass. RF-02 actual image verification remains pending. Original risk deadline and
+operational deferrals unchanged. Release BLOCKED / NOT RELEASED; Atomic 8 not complete.
+
+Await ChatGPT Atomic 8 RF-03 Report Review.

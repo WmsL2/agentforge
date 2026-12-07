@@ -81,9 +81,16 @@ v0.1 建设并验证了稳定的工程基础，包括：
 Atomic 8 实现已通过 [PR #47](https://github.com/WmsL2/agentforge/pull/47) 合并；
 [PR CI #219](https://github.com/WmsL2/agentforge/actions/runs/47091006012) 成功，
 [Main CI #220](https://github.com/WmsL2/agentforge/actions/runs/47092921400) 18/18 jobs 成功。
-当前为 **Release preparation — NOT RELEASED**，收尾文档候选仍待 Final Source Review 和新的 CI。
+收尾文档已通过 [PR #48](https://github.com/WmsL2/agentforge/pull/48) 集成；
+[Main CI #222](https://github.com/WmsL2/agentforge/actions/runs/47305666591) 18/18 jobs 成功，仍报告 53 HIGH / 0 CRITICAL。
+其中 6 条既有 OpenSSL 记录由 fix_deferred 变为 fixed（已有修复版本，镜像仍安装旧版本）。
+RF-02 为 trixie 的 libssl3t64、openssl、openssl-provider-legacy 增加 3.5.10-1~deb13u1 定向升级及最终检查，
+保留 bookworm/trixie 各自 libzstd1 契约；bookworm 不受这两个特定 CVE 影响，不套用 trixie OpenSSL 要求。
+依据 [DSA-6682-1](https://security-tracker.debian.org/tracker/DSA-6682-1)，当前状态为 **SOURCE REMEDIATION IMPLEMENTED — IMAGE VERIFICATION PENDING**。
+这 6 条新可修复记录不在此前延期批准范围内，发布仍 BLOCKED；47 HIGH 仅是它们消失且其他发现不变时的预期值。
+当前为 **Release preparation — NOT RELEASED**，RF-02 本地候选仍待审查及未来实际 CI。
 历史 #218 扫描为 54 HIGH / 0 CRITICAL；#220 为 53 HIGH / 0 CRITICAL，指定 libzstd1/CVE 记录已消除。
-维护者已对枚举的剩余 53 条批准有条件、限时延期，负责人 WmsL2，正式发布前复核且最迟 2026-12-09；
+2026-12-03 维护者曾对当时枚举的剩余 53 条批准有条件、限时延期，负责人 WmsL2，正式发布前复核且最迟 2026-12-09；
 不覆盖新漏洞、新修复、变化环境或自动延期，不能将 CI 成功等同于无漏洞或生产认证。
 实际生产 Compose、商业 Provider smoke 和配对恢复演练仍未完成；它们不作为默认
 作品集发布门槛，但须如实保留状态。参见 [v0.13 发布准备](docs/release-v0.13.md)、

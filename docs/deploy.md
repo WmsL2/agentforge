@@ -56,6 +56,37 @@ custom production PYTHON_IMAGE references and full production Compose remain
 unverified; this does not validate every custom image or certify production safety.
 See [release preparation](release-v0.13.md).
 
+
+RF-02 additionally enforces the trixie OpenSSL floor **3.5.10-1~deb13u1** for
+libssl3t64, openssl and openssl-provider-legacy, all from the openssl source package
+([DSA-6682-1](https://security-tracker.debian.org/tracker/DSA-6682-1), verified
+2026-12-07). Bookworm is not affected by the two target CVEs, CVE-2026-107494 and
+CVE-2026-124709; no trixie OpenSSL floor or t64 target list is applied to bookworm.
+This is not a claim that all bookworm OpenSSL vulnerabilities are fixed.
+
+The shared RUN uses dpkg-query installed state/version and dpkg --compare-versions,
+distinguishes absent optional targets from failed queries/inconsistent state, and
+keeps libzstd1 mandatory. It logs installed/absent targets, selects only installed
+packages below their floors, and uses one coherent --only-upgrade --no-remove
+transaction with required same-release dependencies. No APT update is needed when
+all installed targets comply. Final re-query verifies the complete applicable set:
+libzstd1 and every trixie OpenSSL target, including those introduced as dependencies.
+Every final installed target must satisfy its floor; originally installed targets
+must remain installed without downgrade. Still-absent optional targets are explicitly
+logged as final absent. Verification includes installed state and explicit
+distribution/package/version logs. Any required query/update/install/check failure
+aborts; signature verification and isolated official sources remain mandatory.
+
+[Main #222](https://github.com/WmsL2/agentforge/actions/runs/47305666591/job/144948645321)
+reused the previous security_base layer and still scanned OpenSSL 3.5.9-1~deb13u1.
+RF-02 changes that RUN's layer identity without permanent timestamp cache busting.
+**SOURCE REMEDIATION IMPLEMENTED — IMAGE VERIFICATION PENDING**. Future Main CI
+must distinguish executed checks from cached reuse, tie logs to the exported image
+and scan it under unchanged policy. Actual candidate/custom production images are
+unverified. Cached reuse alone is not fresh upgrade evidence; independent image or
+cache recovery operations require separate authorization. Never bypass version or
+signature checks to obtain a successful build. See [security disposition](release-v0.13.md#rf-02-openssl-remediation--2026-12-07).
+
 ## Artifact preparation, startup and updates
 
 The following are operator commands, NOT executed as part of Atomic 3. Use your

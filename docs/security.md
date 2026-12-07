@@ -139,7 +139,7 @@ Atomic 7 evidence. #220 is not a CI run for these later closeout documentation e
 Current local full-stack/manual demo, effective image layers, production Compose,
 public TLS/DNS/proxy/firewall and commercial Provider validation remain NOT RUN.
 
-Historical #218 has 54 HIGH / 0 CRITICAL; current #220 has **53 HIGH / 0 CRITICAL**.
+Historical #218 has 54 HIGH / 0 CRITICAL; historical #220 has **53 HIGH / 0 CRITICAL**.
 libzstd1 is **TARGETED REMEDIATION VERIFIED IN MAIN CI #220 BUILD AND SCAN SCOPE**:
 the security_base trixie package check succeeded and the same job's final-image
 scan removed only libzstd1/CVE-2026-124851 (V35). This is not an independent
@@ -153,6 +153,47 @@ newly confirmed fixes, changed environments, unverified production exposure and
 automatic extension. Remaining records are not fixed, false positives or inapplicable.
 The 2026-12-03 official tracker re-review found no confirmed trixie fix/status change
 among those 13 CVEs; sid fixes are not trixie remediation.
+
+
+### RF-02 OpenSSL update — 2026-12-07
+
+[Main CI #222](https://github.com/WmsL2/agentforge/actions/runs/47305666591/job/144948645321)
+still reports **53 HIGH / 0 CRITICAL**. Compared with #220, no Package-CVE identity
+was added or removed; six existing records (V26/V27/V46/V47/V48/V49) changed from
+fix_deferred to fixed. All three packages still installed 3.5.9-1~deb13u1; scanner
+fixed means a fix is available, not installed. The other 47 records are unchanged;
+libzstd1/CVE-2026-124851 remains absent. #222 reused the prior security_base layer.
+
+[DSA-6682-1](https://security-tracker.debian.org/tracker/DSA-6682-1) and the official
+[CVE-2026-107494](https://security-tracker.debian.org/tracker/CVE-2026-107494) /
+[CVE-2026-124709](https://security-tracker.debian.org/tracker/CVE-2026-124709) pages
+were rechecked on 2026-12-07: trixie is fixed in **3.5.10-1~deb13u1**; bookworm is
+not affected by these two specific CVEs. This does not clear all bookworm OpenSSL
+vulnerabilities. The other 11 CVEs showed no new confirmed trixie fix or relevant
+disposition change in this dated review.
+
+RF-02 retains shared security_base and both libzstd1 floors, checking installed
+state and Debian package versions for trixie's libssl3t64, openssl and
+openssl-provider-legacy. It upgrades only installed targets below their floors in
+one signed same-release transaction, then verifies the complete applicable target
+set, including targets introduced by dependency resolution. Originally installed
+targets must remain installed without downgrade; all final installed targets must
+meet their floors. Still-absent optional targets are explicitly logged at final
+verification, not installed solely for remediation. Unknown releases and failed
+queries, inconsistent states or failed checks abort.
+
+**SOURCE REMEDIATION IMPLEMENTED — IMAGE VERIFICATION PENDING**.
+Local static/simulated tests are not image acceptance. Future Main CI must show
+executed versus cached security-layer checks, the exported image identity and an
+actual unchanged-policy Trivy scan. 47 HIGH is only conditional on removal of the
+six target records with no other changes; no candidate scan has established it.
+
+The 2026-12-03 approval remains historical and excludes these six newly fixable
+records. The other 47 retain only their original conditional scope, owner WmsL2
+and re-review before publication, no later than **2026-12-09**; no renewal or new
+exception is granted here. Release remains **BLOCKED / NOT RELEASED** pending
+actual remediation evidence, security disposition, source review and authorized
+publication. P1-17 and all previously deferred runtime states remain unchanged.
 
 P1-17 cross-process storage, global queue and global Provider spending ceilings are
 accepted deferrals; local request/parser/Agent bounds remain. The maintainer also

@@ -1,8 +1,11 @@
 """Static contracts and GNU Make command flow; never invoke real Docker."""
 
+import json
 import os
+import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -71,35 +74,42 @@ def test_frozen_nonroot_multistage_builds_remain():
     assert "FROM base AS runner" in frontend
 
 
-def test_shared_security_base_enforces_targeted_debian_fix():
-    backend = (ROOT / "backend/Dockerfile").read_text(encoding="utf-8")
-    base = backend.split("FROM ${PYTHON_IMAGE} AS security_base\n", 1)[1].split(
+def _security_base_run(dockerfile: str) -> str:
+    base = dockerfile.split("FROM ${PYTHON_IMAGE} AS security_base\n", 1)[1].split(
         "FROM security_base AS builder", 1
     )[0]
-    instructions = base.replace("\\\n", " ").splitlines()
-    runs = [line.strip() for line in instructions if line.startswith("RUN ")]
+    runs = [line[4:] for line in base.replace("\\\n", " ").splitlines() if line.startswith("RUN ")]
     assert len(runs) == 1  # Upgrade, verification and cleanup share one image layer.
-    run = runs[0]
-    assert run.startswith("RUN set -eu;")
+    return runs[0]
+
+
+def test_shared_security_base_enforces_targeted_debian_fix():
+    backend = (ROOT / "backend/Dockerfile").read_text(encoding="utf-8")
+    run = _security_base_run(backend)
+    assert run.startswith("set -eu;")
     assert ". /etc/os-release;" in run
     assert 'case "${ID}:${VERSION_CODENAME}" in' in run
-    assert "debian:bookworm) minimum='1.5.4+dfsg2-5+deb12u1' ;;" in run
-    assert "debian:trixie) minimum='1.5.7+dfsg-1+deb13u1' ;;" in run
-    assert "exit 1 ;;" in run  # Unknown release contracts cannot silently pass.
-    query = "dpkg-query -W -f='${Version}' libzstd1"
-    comparison = 'dpkg --compare-versions "$installed" ge "$minimum"'
-    assert run.count(query) == 2 and run.count(comparison) == 2
-    assert f"if ! {comparison}; then" in run  # Preserve an already newer version.
+    assert "zstd_minimum='1.5.4+dfsg2-5+deb12u1'" in run
+    assert "zstd_minimum='1.5.7+dfsg-1+deb13u1'" in run
+    assert "openssl_minimum='3.5.10-1~deb13u1'" in run
+    assert "openssl_packages='libssl3t64 openssl openssl-provider-legacy'" in run
+    assert "exit 1 ;;" in run
+    query = "dpkg-query -W -f='${Package}|${Status}|${Version}\\n'"
+    assert run.count(query) == 2
+    assert 'state != "install ok installed"' in run and "count != 1" in run
+    assert '[ "$package" != libzstd1 ] || exit 1' in run
+    assert 'dpkg --compare-versions "$installed" ge "$minimum"' in run
+    assert 'dpkg --compare-versions "$installed" ge "$previous" || exit 1' in run
+    assert 'if [ "$#" -gt 0 ]; then' in run
     assert "signed-by=/usr/share/keyrings/debian-archive-keyring.gpg" in run
     assert "https://security.debian.org/debian-security %s-security main" in run
     assert "Dir::Etc::sourcelist=/tmp/agentforge-security.list" in run
     assert "Dir::Etc::sourceparts=-" in run
     assert "Dir::State::lists=/tmp/agentforge-apt-lists" in run
-    assert "APT::Update::Error-Mode=any" in run
-    assert 'apt-get "$@" update;' in run
-    install = 'apt-get "$@" install -y --no-install-recommends --only-upgrade --no-remove libzstd1;'
-    assert install in run
-    assert run.index(install) < run.rindex(comparison) < run.index("rm -rf ")
+    assert run.count("APT::Update::Error-Mode=any") == 2
+    assert "update || exit 1;" in run
+    assert 'install -y --no-install-recommends --only-upgrade --no-remove "$@" || exit 1;' in run
+    assert run.rindex("dpkg --compare-versions") < run.index("rm -rf ")
     assert "/tmp/agentforge-security.list /tmp/agentforge-apt-lists /var/lib/apt/lists/*" in run
     for unsafe in (
         "dist-upgrade",
@@ -110,6 +120,337 @@ def test_shared_security_base_enforces_targeted_debian_fix():
         "|| true",
     ):
         assert unsafe not in run
+
+
+# Controlled command model, not a replacement implementation of Debian versioning.
+# Comparisons use only the explicitly ordered fixture versions below. Actual shell
+# logic is extracted from Dockerfile; no real APT/dpkg or host package state is used.
+_FAKE_SECURITY_COMMAND = r"""
+import json, os, sys
+from pathlib import Path
+path = Path(os.environ['RF02_STATE'])
+data = json.loads(path.read_text())
+tool, args = sys.argv[1], sys.argv[2:]
+data['calls'].append([tool, *args])
+def save():
+    path.write_text(json.dumps(data))
+def stop(code):
+    save()
+    sys.exit(code)
+if tool == 'dpkg-query':
+    data['queries'] = data.get('queries', 0) + 1
+    if data.get('query_failure_at') == data['queries']:
+        stop(42)
+    for name, row in data['packages'].items():
+        print(name + '|' + row['status'] + '|' + row['version'])
+        if data.get('duplicate') == name:
+            print(name + '|' + row['status'] + '|' + row['version'])
+    stop(0)
+if tool == 'dpkg':
+    if len(args) != 4 or args[0] != '--compare-versions' or args[2] != 'ge':
+        stop(42)
+    ranks = data['version_order']
+    if args[1] not in ranks or args[3] not in ranks:
+        stop(2)
+    stop(0 if ranks[args[1]] >= ranks[args[3]] else 1)
+if tool == 'apt-get':
+    if 'update' in args:
+        stop(42 if data.get('update_failure') else 0)
+    if 'install' not in args:
+        stop(42)
+    if data.get('install_failure'):
+        stop(42)
+    selected = [v for v in args[args.index('install') + 1:] if not v.startswith('-')]
+    data['selected'] = selected
+    for name in selected:
+        if name not in data['packages']:
+            stop(42)
+        data['packages'][name]['version'] = data['candidates'][name]
+    for name, version in data.get('force_versions', {}).items():
+        data['packages'][name]['version'] = version
+    data['packages'].update(data.get('introduced_packages', {}))
+    if data.get('remove_after'):
+        data['packages'].pop(data['remove_after'], None)
+    if data.get('bad_status_after'):
+        data['packages'][data['bad_status_after']]['status'] = 'install ok half-configured'
+    stop(42 if data.get('install_failure_after_apply') else 0)
+if tool == 'rm':
+    stop(0)  # Never delete host paths, even if a future extraction regresses.
+stop(42)
+"""
+
+
+def _run_security_base(tmp_path, scenario):
+    git = shutil.which("git")
+    shell = (
+        Path(git).parent.parent / "bin/sh.exe"
+        if os.name == "nt" and git
+        else Path(shutil.which("sh") or "missing-sh")
+    )
+    assert shell.is_file(), "POSIX shell unavailable: security behavior verification BLOCKED"
+    work = tmp_path / "isolated security with spaces"
+    work.mkdir()
+    state = work / "state.json"
+    state.write_text(json.dumps(scenario), encoding="utf-8")
+    os_release = work / "os-release"
+    os_release.write_text(f"ID=debian\nVERSION_CODENAME={scenario['release']}\n", encoding="utf-8")
+    command = work / "fake-command.py"
+    command.write_text(_FAKE_SECURITY_COMMAND, encoding="utf-8")
+    binary = work / "bin"
+    binary.mkdir()
+    for tool in ("dpkg-query", "dpkg", "apt-get", "rm"):
+        wrapper = binary / tool
+        wrapper.write_text(
+            "#!/bin/sh\nexec "
+            + " ".join(
+                map(shlex.quote, [Path(sys.executable).as_posix(), command.as_posix(), tool])
+            )
+            + ' "$@"\n',
+            encoding="utf-8",
+            newline="\n",
+        )
+        wrapper.chmod(0o700)
+    run = _security_base_run((ROOT / "backend/Dockerfile").read_text(encoding="utf-8"))
+    run = run.replace(". /etc/os-release;", '. "$RF02_OS_RELEASE";')
+    run = run.replace("/tmp/agentforge-", '"$RF02_WORK"/agentforge-')
+    run = run.replace("/var/lib/apt/lists/*", '"$RF02_WORK"/host-apt-lists/*')
+    env = dict(
+        os.environ,
+        RF02_STATE=str(state),
+        RF02_WORK=work.as_posix(),
+        RF02_OS_RELEASE=os_release.as_posix(),
+        RF02_BIN=binary.as_posix(),
+    )
+    preamble = (
+        'RF02_BIN="$(/usr/bin/cygpath -u "$RF02_BIN")" || exit 1; ' if os.name == "nt" else ""
+    )
+    result = subprocess.run(
+        [str(shell), "-c", preamble + 'PATH="$RF02_BIN:/usr/bin:$PATH"; export PATH; ' + run],
+        cwd=work,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    return result, json.loads(state.read_text(encoding="utf-8")), work
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "bookworm-compliant",
+        "bookworm-old",
+        "trixie-compliant",
+        "trixie-old",
+        "all-old",
+        "mixed",
+        "optional-absent",
+        "all-openssl-absent",
+        "dependency-at-floor",
+        "dependency-newer",
+        "dependency-below-floor",
+        "dependency-inconsistent-state",
+        "zstd-absent",
+        "query-fails",
+        "post-query-fails",
+        "inconsistent-state",
+        "post-state",
+        "apt-update-fails",
+        "apt-install-fails",
+        "apt-install-fails-after-apply",
+        "post-insufficient",
+        "post-removal",
+        "downgrade",
+        "unknown-release",
+        "comparison-error",
+        "duplicate",
+        "zstd-insufficient",
+        "zstd-removal",
+    ],
+)
+def test_security_base_behavior(tmp_path, case):
+    zstd_old, zstd_floor = "1.5.7+dfsg-1", "1.5.7+dfsg-1+deb13u1"
+    ssl_old, ssl_floor, ssl_new = "3.5.9-1~deb13u1", "3.5.10-1~deb13u1", "3.5.11-1~deb13u1"
+    targets = ["libssl3t64", "openssl", "openssl-provider-legacy"]
+    packages = {name: {"status": "install ok installed", "version": ssl_floor} for name in targets}
+    packages["libzstd1"] = {"status": "install ok installed", "version": zstd_floor}
+    data = {
+        "release": "trixie",
+        "packages": packages,
+        "calls": [],
+        "candidates": dict.fromkeys(targets, ssl_floor),
+    }
+    data["candidates"]["libzstd1"] = zstd_floor
+    data["version_order"] = {
+        zstd_old: 0,
+        zstd_floor: 1,
+        ssl_old: 0,
+        ssl_floor: 1,
+        ssl_new: 2,
+        "1.5.4+dfsg2-5": 0,
+        "1.5.4+dfsg2-5+deb12u1": 1,
+    }
+    expected = []
+    successful = case in {
+        "bookworm-compliant",
+        "bookworm-old",
+        "trixie-compliant",
+        "trixie-old",
+        "all-old",
+        "mixed",
+        "optional-absent",
+        "all-openssl-absent",
+        "dependency-at-floor",
+        "dependency-newer",
+    }
+    if case.startswith("bookworm"):
+        data["release"] = "bookworm"
+        packages["libzstd1"]["version"] = "1.5.4+dfsg2-5+deb12u1"
+        data["candidates"]["libzstd1"] = "1.5.4+dfsg2-5+deb12u1"
+        for name in targets:
+            packages[name]["version"] = ssl_old
+        if case == "bookworm-old":
+            packages["libzstd1"]["version"] = "1.5.4+dfsg2-5"
+            expected = ["libzstd1"]
+    elif case in {"trixie-old", "all-old"}:
+        for name in targets:
+            packages[name]["version"] = ssl_old
+        expected = targets.copy()
+        if case == "all-old":
+            packages["libzstd1"]["version"] = zstd_old
+            expected.insert(0, "libzstd1")
+    elif case in {"mixed", "downgrade"}:
+        packages["libssl3t64"]["version"] = ssl_old
+        packages["openssl"]["version"] = ssl_new
+        expected = ["libssl3t64"]
+        if case == "downgrade":
+            data["force_versions"] = {"openssl": ssl_floor}
+    elif case == "optional-absent":
+        del packages["openssl"], packages["openssl-provider-legacy"]
+        packages["libssl3t64"]["version"] = ssl_old
+        expected = ["libssl3t64"]
+    elif case == "all-openssl-absent":
+        for name in targets:
+            del packages[name]
+    elif case.startswith("dependency-"):
+        del packages["openssl-provider-legacy"]
+        packages["libssl3t64"]["version"] = ssl_old
+        expected = ["libssl3t64"]
+        data["introduced_packages"] = {
+            "openssl-provider-legacy": {
+                "status": "install ok installed",
+                "version": (
+                    ssl_old
+                    if case == "dependency-below-floor"
+                    else ssl_new
+                    if case == "dependency-newer"
+                    else ssl_floor
+                ),
+            }
+        }
+        if case == "dependency-inconsistent-state":
+            data["introduced_packages"]["openssl-provider-legacy"]["status"] = (
+                "install ok half-configured"
+            )
+    elif case == "zstd-absent":
+        del packages["libzstd1"]
+    elif case == "unknown-release":
+        data["release"] = "sid"
+    elif case == "query-fails":
+        data["query_failure_at"] = 1
+    elif case == "inconsistent-state":
+        packages["openssl"]["status"] = "deinstall ok config-files"
+    elif case == "comparison-error":
+        packages["openssl"]["version"] = "invalid-fixture-version"
+    elif case == "duplicate":
+        data["duplicate"] = "openssl"
+    elif case != "trixie-compliant":
+        packages["libssl3t64"]["version"] = ssl_old
+        if case == "post-query-fails":
+            data["query_failure_at"] = 2
+        elif case == "post-state":
+            data["bad_status_after"] = "libssl3t64"
+        elif case == "apt-update-fails":
+            data["update_failure"] = True
+        elif case == "apt-install-fails":
+            data["install_failure"] = True
+        elif case == "apt-install-fails-after-apply":
+            data["install_failure_after_apply"] = True
+        elif case == "post-insufficient":
+            data["candidates"]["libssl3t64"] = ssl_old
+        elif case == "post-removal":
+            data["remove_after"] = "openssl-provider-legacy"
+        elif case == "zstd-insufficient":
+            packages["libzstd1"]["version"] = zstd_old
+            data["candidates"]["libzstd1"] = zstd_old
+        elif case == "zstd-removal":
+            data["remove_after"] = "libzstd1"
+    original = json.loads(json.dumps(packages))
+    result, final, work = _run_security_base(tmp_path, data)
+    if case == "unknown-release":
+        assert final["calls"] == []
+    else:
+        assert final["calls"] and final["calls"][0][0] == "dpkg-query", result.stderr
+    assert (result.returncode == 0) == successful, (result.returncode, result.stdout, result.stderr)
+    apt = [call for call in final["calls"] if call[0] == "apt-get"]
+    if successful:
+        assert final.get("selected", []) == expected
+        assert len(apt) == (2 if expected else 0)
+        assert final["queries"] == 2
+        for name, row in original.items():
+            if name == "libzstd1" or data["release"] == "trixie":
+                assert f"security package verified: {data['release']} {name} " in result.stdout
+                assert (
+                    final["version_order"][final["packages"][name]["version"]]
+                    >= data["version_order"][row["version"]]
+                )
+        if expected:
+            source = (work / "agentforge-security.list").read_text()
+            assert f"{data['release']}-security main" in source and "signed-by=" in source
+            assert "--only-upgrade" in apt[1] and "--no-remove" in apt[1]
+        if data["release"] == "bookworm":
+            assert "not applicable to Debian bookworm" in result.stdout
+            assert not any(ssl_floor in call for call in final["calls"])
+        for name in targets:
+            if name not in original and data["release"] == "trixie":
+                assert f"security package absent: trixie {name}" in result.stdout
+                assert name not in final.get("selected", [])
+                if name in final["packages"]:
+                    assert (
+                        f"security package verified: trixie {name} "
+                        f"{final['packages'][name]['version']}"
+                    ) in result.stdout
+                else:
+                    assert f"security package final absent: trixie {name}" in result.stdout
+    else:
+        assert not any(call[0] == "rm" for call in final["calls"])
+        if case in {
+            "query-fails",
+            "inconsistent-state",
+            "comparison-error",
+            "duplicate",
+            "unknown-release",
+            "zstd-absent",
+        }:
+            assert not apt
+        if case == "apt-update-fails":
+            assert len(apt) == 1
+        if case in {"apt-install-fails", "apt-install-fails-after-apply"}:
+            assert len(apt) == 2 and final["queries"] == 1
+        if case in {
+            "post-query-fails",
+            "post-state",
+            "post-insufficient",
+            "post-removal",
+            "downgrade",
+            "zstd-insufficient",
+            "zstd-removal",
+            "dependency-below-floor",
+            "dependency-inconsistent-state",
+        }:
+            assert len(apt) == 2 and final["queries"] == 2
+    if case.startswith("dependency-"):
+        assert "openssl-provider-legacy" not in final["selected"]
 
 
 def test_migration_success_is_required_for_every_business_role(compose):
