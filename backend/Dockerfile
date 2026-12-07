@@ -5,31 +5,74 @@ ARG UV_IMAGE=ghcr.io/astral-sh/uv:latest
 FROM ${UV_IMAGE} AS uv_binary
 
 # Shared Debian security environment for both dependency builds and runtime.
-# CVE-2026-124851: Debian backports differ between bookworm and trixie.
+# Debian security floors: libzstd1 plus the trixie OpenSSL package group.
 FROM ${PYTHON_IMAGE} AS security_base
 RUN set -eu; \
     . /etc/os-release; \
+    openssl_packages=''; \
     case "${ID}:${VERSION_CODENAME}" in \
-        debian:bookworm) minimum='1.5.4+dfsg2-5+deb12u1' ;; \
-        debian:trixie) minimum='1.5.7+dfsg-1+deb13u1' ;; \
-        *) echo 'No verified libzstd1 security version for this base release' >&2; exit 1 ;; \
+        debian:bookworm) \
+            zstd_minimum='1.5.4+dfsg2-5+deb12u1'; \
+            printf 'OpenSSL target CVEs: not applicable to Debian bookworm\n' ;; \
+        debian:trixie) \
+            zstd_minimum='1.5.7+dfsg-1+deb13u1'; \
+            openssl_minimum='3.5.10-1~deb13u1'; \
+            openssl_packages='libssl3t64 openssl openssl-provider-legacy' ;; \
+        *) echo 'No verified security package contract for this base release' >&2; exit 1 ;; \
     esac; \
-    installed="$(dpkg-query -W -f='${Version}' libzstd1)"; \
-    if ! dpkg --compare-versions "$installed" ge "$minimum"; then \
+    query_package() { \
+        awk -F '|' -v name="$1" '$1 == name { count++; state=$2; version=$3 } END { if (count == 0) print "absent"; else if (count != 1 || state != "install ok installed" || version == "") exit 1; else print version }' /tmp/agentforge-packages; \
+    }; \
+    dpkg-query -W -f='${Package}|${Status}|${Version}\n' > /tmp/agentforge-packages || exit 1; \
+    : > /tmp/agentforge-original-packages; \
+    set --; \
+    for package in libzstd1 $openssl_packages; do \
+        installed="$(query_package "$package")" || exit 1; \
+        if [ "$installed" = absent ]; then \
+            [ "$package" != libzstd1 ] || exit 1; \
+            printf 'security package absent: %s %s\n' "$VERSION_CODENAME" "$package"; \
+            continue; \
+        fi; \
+        printf 'security package installed: %s %s %s\n' "$VERSION_CODENAME" "$package" "$installed"; \
+        printf '%s|%s\n' "$package" "$installed" >> /tmp/agentforge-original-packages; \
+        if [ "$package" = libzstd1 ]; then minimum="$zstd_minimum"; else minimum="$openssl_minimum"; fi; \
+        if dpkg --compare-versions "$installed" ge "$minimum"; then :; \
+        else \
+            comparison_status=$?; \
+            [ "$comparison_status" -eq 1 ] || exit "$comparison_status"; \
+            set -- "$@" "$package"; \
+        fi; \
+    done; \
+    if [ "$#" -gt 0 ]; then \
         printf 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://security.debian.org/debian-security %s-security main\n' \
             "$VERSION_CODENAME" > /tmp/agentforge-security.list; \
         mkdir -p /tmp/agentforge-apt-lists/partial; \
-        set -- -o Dir::Etc::sourcelist=/tmp/agentforge-security.list \
+        apt-get -o Dir::Etc::sourcelist=/tmp/agentforge-security.list \
             -o Dir::Etc::sourceparts=- \
             -o Dir::State::lists=/tmp/agentforge-apt-lists \
-            -o APT::Update::Error-Mode=any; \
-        apt-get "$@" update; \
-        apt-get "$@" install -y --no-install-recommends --only-upgrade --no-remove libzstd1; \
+            -o APT::Update::Error-Mode=any update || exit 1; \
+        apt-get -o Dir::Etc::sourcelist=/tmp/agentforge-security.list \
+            -o Dir::Etc::sourceparts=- \
+            -o Dir::State::lists=/tmp/agentforge-apt-lists \
+            -o APT::Update::Error-Mode=any \
+            install -y --no-install-recommends --only-upgrade --no-remove "$@" || exit 1; \
     fi; \
-    installed="$(dpkg-query -W -f='${Version}' libzstd1)"; \
-    dpkg --compare-versions "$installed" ge "$minimum"; \
-    printf 'libzstd1 security check: %s %s\n' "$VERSION_CODENAME" "$installed"; \
-    rm -rf /tmp/agentforge-security.list /tmp/agentforge-apt-lists /var/lib/apt/lists/*
+    dpkg-query -W -f='${Package}|${Status}|${Version}\n' > /tmp/agentforge-packages || exit 1; \
+    for package in libzstd1 $openssl_packages; do \
+        previous="$(awk -F '|' -v name="$package" '$1 == name { print $2 }' /tmp/agentforge-original-packages)" || exit 1; \
+        installed="$(query_package "$package")" || exit 1; \
+        if [ "$installed" = absent ]; then \
+            [ -z "$previous" ] && [ "$package" != libzstd1 ] || exit 1; \
+            printf 'security package final absent: %s %s\n' "$VERSION_CODENAME" "$package"; \
+            continue; \
+        fi; \
+        if [ "$package" = libzstd1 ]; then minimum="$zstd_minimum"; else minimum="$openssl_minimum"; fi; \
+        dpkg --compare-versions "$installed" ge "$minimum" || exit 1; \
+        if [ -n "$previous" ]; then dpkg --compare-versions "$installed" ge "$previous" || exit 1; fi; \
+        printf 'security package verified: %s %s %s\n' "$VERSION_CODENAME" "$package" "$installed"; \
+    done; \
+    rm -rf /tmp/agentforge-packages /tmp/agentforge-original-packages \
+        /tmp/agentforge-security.list /tmp/agentforge-apt-lists /var/lib/apt/lists/*
 
 # Build stage
 FROM security_base AS builder

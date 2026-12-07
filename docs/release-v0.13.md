@@ -2,12 +2,12 @@
 
 **Release preparation — NOT RELEASED**
 
-Closeout prepared 2026-12-03 (Asia/Shanghai). This engineering-practice, portfolio
-and technical-demo release implementation is integrated at main
-43acc15cce69208cdd5604e1d5114a2be703f21c via PR #47. These later documentation
-edits are local/unstaged. Their final closeout commit, CI, tag/GitHub Release and
-publication date do not yet exist. Final Source Review of this closeout candidate
-is PENDING. Version metadata and successful integration CI are not publication.
+Closeout prepared 2026-12-03 (Asia/Shanghai), integrated through PR #48 at main
+6515696cef5619c21dacdc3573c173912e08bbd9; Main #222 succeeded (18/18 jobs).
+RF-02 prepared 2026-12-07 is a local, unstaged security candidate, not covered by
+#222. Its review, actual image build/scan and future CI remain pending. Release is
+BLOCKED by six newly fixable OpenSSL records. No v0.13.0 tag or GitHub Release
+exists at the verified baseline; version metadata and CI success are not publication.
 
 ## Release Scope
 
@@ -131,6 +131,14 @@ An upgrade may require access to the official Debian Security source at
 https://security.debian.org/debian-security. A pinned base digest does not freeze
 subsequent security-package resolution or make that upgrade fully reproducible.
 
+On trixie, RF-02 also requires installed libssl3t64, openssl and
+openssl-provider-legacy >=3.5.10-1~deb13u1. The shared stage inspects status/version,
+upgrades installed below-floor targets together and rechecks floors, no removal
+and no downgrade. Absent optional packages are logged, not installed for this fix.
+Bookworm is not affected by these two specific CVEs and receives no trixie OpenSSL
+floor/list. Existing libzstd1 floors remain unchanged. Actual RF-02 image acceptance
+is PENDING; see [deployment contract](deploy.md).
+
 ## Version Metadata
 
 Current candidate fields are 0.13.0 in backend/pyproject.toml,
@@ -157,10 +165,10 @@ Keep existing API v1, schema identities, historical versions and migration IDs.
 ## Security Findings and Disposition
 
 Historical Main #218 reported **54 HIGH / 0 CRITICAL** (14 CVEs, 22 binary packages).
-Actual [Main #220 Docker job](https://github.com/WmsL2/agentforge/actions/runs/47092921400/job/144207100847)
+Historical [Main #220 Docker job](https://github.com/WmsL2/agentforge/actions/runs/47092921400/job/144207100847)
 reports **53 HIGH / 0 CRITICAL**. Independent complete-grid comparison found added=0,
 removed=1, changed remaining=0. The sole removal is libzstd1/CVE-2026-124851, V35.
-The 53 remaining records are 46 affected and 7 fix_deferred across 13 CVEs; none
+The #220 remaining records were 46 affected and 7 fix_deferred across 13 CVEs; none
 has a displayed trixie fixed version in that scan. Severity remains HIGH.
 Trivy exit-code 0 stays informational, not a zero-vulnerability gate.
 
@@ -201,7 +209,7 @@ in earlier report stages are not rewritten as past approvals or executions.
 | acl (1) | libacl1; CVE-2026-54369; records V05 | No confirmed trixie fix; sid 2.4.0 is not a trixie patch | Privileged pathname ACL operations; no direct application ACL call identified | Private storage path guards, non-root | Native/transitive ACL consumers and hostile path races unverified | Conditional time-limited deferral of these exact records; not fixed/false-positive/inapplicable | WmsL2 | Before formal publication; no later than 2026-12-09 | APPROVED WITH LIMITATIONS — 2026-12-03 |
 | ncurses (4) | libncursesw6, libtinfo6, ncurses-base, ncurses-bin; CVE-2025-69720; records V18, V29, V44, V45 | No confirmed trixie fix; no-dsa | infocmp CLI overflow, no direct invocation identified | Non-root; bounded application inputs | Effective terminfo inputs and indirect tooling unverified | Conditional time-limited deferral of these exact records; not fixed/false-positive/inapplicable | WmsL2 | Before formal publication; no later than 2026-12-09 | APPROVED WITH LIMITATIONS — 2026-12-03 |
 | sqlite3 (3) | libsqlite3-0; CVE-2026-119373, CVE-2026-119374, CVE-2026-119379; records V23, V24, V25 | No confirmed trixie fix; 3 CVEs remain vulnerable/no-dsa | FTS5/session changesets; main DB is PostgreSQL, Beat/transitive SQLite remains possible | Workspace/private-input controls, bounded uploads | Actual SQLite linkage/options, database and changeset provenance unverified | Conditional time-limited deferral of these exact records; not fixed/false-positive/inapplicable | WmsL2 | Before formal publication; no later than 2026-12-09 | APPROVED WITH LIMITATIONS — 2026-12-03 |
-| openssl (6) | libssl3t64, openssl, openssl-provider-legacy; CVE-2026-107494, CVE-2026-124709; records V26, V27, V46, V47, V48, V49 | fix_deferred/postponed; no confirmed trixie fix | QUIC memory DoS; ordinary HTTP/TCP paths identified | Non-root and input/time bounds do not prevent all memory DoS | QUIC enablement and native/bundled linkage unverified | Conditional time-limited deferral of these exact records; not fixed/false-positive/inapplicable | WmsL2 | Before formal publication; no later than 2026-12-09 | APPROVED WITH LIMITATIONS — 2026-12-03 |
+| openssl (6) | libssl3t64, openssl, openssl-provider-legacy; CVE-2026-107494, CVE-2026-124709; records V26, V27, V46, V47, V48, V49 | #220 fix_deferred; #222 fixed, available trixie fix 3.5.10-1~deb13u1, installed 3.5.9-1~deb13u1 | QUIC memory DoS; ordinary HTTP/TCP paths identified | Non-root and input/time bounds do not prevent all memory DoS | QUIC enablement and native/bundled linkage unverified; RF-02 candidate image unverified | SOURCE REMEDIATION IMPLEMENTED — IMAGE VERIFICATION PENDING; release BLOCKED | WmsL2 | Verify remediation before publication; original 2026-12-09 deadline not extended | Historical 2026-12-03 approval excludes newly confirmed fixes; these six need remediation, no new exception |
 | systemd (2) | libsystemd0, libudev1; CVE-2026-16742; records V28, V30 | No confirmed trixie fix; no-dsa | homed-managed local-user privilege path; no homed launch in role commands | Non-root and container separation | Actual homed installation, services and host integration unverified | Conditional time-limited deferral of these exact records; not fixed/false-positive/inapplicable | WmsL2 | Before formal publication; no later than 2026-12-09 | APPROVED WITH LIMITATIONS — 2026-12-03 |
 | perl (1) | perl-base; CVE-2026-9538; records V50 | fix_deferred/postponed; no confirmed trixie fix | Archive::Tar attacker-controlled entry sizes; no direct Perl archive path found | Bounded app parsers and private inputs | Indirect Perl/tools and effective module contents unverified | Conditional time-limited deferral of these exact records; not fixed/false-positive/inapplicable | WmsL2 | Before formal publication; no later than 2026-12-09 | APPROVED WITH LIMITATIONS — 2026-12-03 |
 
@@ -227,7 +235,68 @@ ignore settings and all required CI. See [security policy](security.md) and
 [SECURITY](../SECURITY.md). Newly confirmed fixes trigger a stop/review, not an
 extension of this approval.
 
-### Pre-release security re-review — 2026-12-03
+
+### RF-02 OpenSSL remediation — 2026-12-07
+
+[Main CI #222](https://github.com/WmsL2/agentforge/actions/runs/47305666591/job/144948645321)
+still reports **53 HIGH / 0 CRITICAL**. Compared with #220, no Package-CVE identity
+was added or removed; six existing records (V26/V27/V46/V47/V48/V49) changed from
+fix_deferred to fixed. All three packages still installed 3.5.9-1~deb13u1; scanner
+fixed means a fix is available, not installed. The other 47 records are unchanged;
+libzstd1/CVE-2026-124851 remains absent. #222 reused the prior security_base layer.
+
+[DSA-6682-1](https://security-tracker.debian.org/tracker/DSA-6682-1) and the official
+[CVE-2026-107494](https://security-tracker.debian.org/tracker/CVE-2026-107494) /
+[CVE-2026-124709](https://security-tracker.debian.org/tracker/CVE-2026-124709) pages
+were rechecked on 2026-12-07: trixie is fixed in **3.5.10-1~deb13u1**; bookworm is
+not affected by these two specific CVEs. This does not clear all bookworm OpenSSL
+vulnerabilities. The other 11 CVEs showed no new confirmed trixie fix or relevant
+disposition change in this dated review.
+
+RF-02 retains shared security_base and both libzstd1 floors, checking installed
+state and Debian package versions for trixie's libssl3t64, openssl and
+openssl-provider-legacy. It upgrades only installed targets below their floors in
+one signed same-release transaction, then verifies the complete applicable target
+set, including targets introduced by dependency resolution. Originally installed
+targets must remain installed without downgrade; all final installed targets must
+meet their floors. Still-absent optional targets are explicitly logged at final
+verification, not installed solely for remediation. Unknown releases and failed
+queries, inconsistent states or failed checks abort.
+
+**SOURCE REMEDIATION IMPLEMENTED — IMAGE VERIFICATION PENDING**.
+Local static/simulated tests are not image acceptance. Future Main CI must show
+executed versus cached security-layer checks, the exported image identity and an
+actual unchanged-policy Trivy scan. 47 HIGH is only conditional on removal of the
+six target records with no other changes; no candidate scan has established it.
+
+The 2026-12-03 approval remains historical and excludes these six newly fixable
+records. The other 47 retain only their original conditional scope, owner WmsL2
+and re-review before publication, no later than **2026-12-09**; no renewal or new
+exception is granted here. Release remains **BLOCKED / NOT RELEASED** pending
+actual remediation evidence, security disposition, source review and authorized
+publication. P1-17 and all previously deferred runtime states remain unchanged.
+
+Official package metadata also retrieved on 2026-12-07:
+[openssl source](https://packages.debian.org/trixie/source/openssl),
+[libssl3t64](https://packages.debian.org/trixie/libssl3t64),
+[openssl CLI](https://packages.debian.org/trixie/openssl),
+[legacy provider](https://packages.debian.org/trixie/openssl-provider-legacy).
+All three derive from openssl; libssl3t64 depends on the legacy provider and the
+CLI/provider depend on libssl3t64. Same-release dependency resolution remains
+necessary; local command simulations do not prove repository availability.
+
+| Historical records | Package | #222 installed | #222 status / available fix |
+| --- | --- | --- | --- |
+| V26, V27 | libssl3t64 | 3.5.9-1~deb13u1 | fixed / 3.5.10-1~deb13u1 |
+| V46, V47 | openssl | 3.5.9-1~deb13u1 | fixed / 3.5.10-1~deb13u1 |
+| V48, V49 | openssl-provider-legacy | 3.5.9-1~deb13u1 | fixed / 3.5.10-1~deb13u1 |
+
+Each row covers CVE-2026-107494 and CVE-2026-124709. The remaining 47 records are
+46 affected and one fix_deferred in #222. The 2026-12-03 re-review table below is
+dated historical evidence; its OpenSSL disposition is superseded by this RF-02
+block and the updated disposition row above. No earlier decision is erased or broadened.
+
+### Historical pre-release security re-review — 2026-12-03
 
 All 13 remaining CVE official Debian tracker pages were retrieved anew in this
 closeout, not inferred from 2026-12-02 checks. The source-package versions and
@@ -329,9 +398,10 @@ that deterministic protocol evidence.
   Independent final-image dpkg/native/bundled linkage checks, other custom production
   bases and frontend image scanning remain unverified; no registry index/platform
   or runtime image ID inference is made from action labels.
-- The remaining 53 HIGH records remain affected/deferred, conditionally approved
-  until re-review before publication and no later than 2026-12-09. New vulnerabilities,
-  fixes or environment changes are outside that decision.
+- Main #222 still has 53 HIGH / 0 CRITICAL: six OpenSSL records now have fixes
+  available and block release pending actual RF-02 build/scan verification. The
+  other 47 retain only the original conditional decision scope, with re-review
+  before publication and no later than 2026-12-09. No automatic exception/extension.
 - Bookworm/trixie support is accepted; other releases remain fail-closed. Acceptance
   does not certify every custom image, production deployment or bit-for-bit rebuild.
 - P1-17 global storage/queue/Provider spending ceilings remain accepted deferrals.
@@ -367,7 +437,9 @@ was launched in this task.
 - [x] Prepare closeout evidence/docs with explicit historical/current/unverified boundaries.
 - [ ] Obtain Final Source Review of this closeout documentation candidate; no sign-off backfilled.
 - [ ] Obtain separate authorization for closeout commit/push or PR operations; none performed here.
-- [ ] Run existing CI gates against the actual future closeout candidate; #219/#220 do not cover these edits.
+- [x] Record PR #48/Main #222 integration; the six newly fixable OpenSSL records reopen the security gate.
+- [ ] Obtain RF-02 report/source acceptance and separate commit/push authorization.
+- [ ] Run full existing CI and actual Docker/Trivy against the future RF-02 candidate; #222 does not cover it.
 - [ ] Confirm security disposition remains valid immediately before publication, by 2026-12-09 at latest; stop for new fixes/findings or changed exposure.
 - [ ] Obtain explicit maintainer Tag/GitHub Release authorization; NOT AUTHORIZED in this task.
 - [ ] Record actual final closeout commit, CI, tag and publication date only after they exist.
