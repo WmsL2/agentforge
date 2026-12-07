@@ -1401,3 +1401,158 @@ No actual 47-HIGH scan or new official CVE re-review is claimed. P1-17 and all
 previous operational deferrals remain unchanged. Atomic 8 is NOT COMPLETE.
 
 Await ChatGPT Atomic 8 RF-02 Review Fix 1 Report Review.
+
+## Stage 5 — RF-03 Targeted Python Dependency Security Remediation
+
+Date: 2026-12-07 (Asia/Shanghai). Local lockfile remediation; future PR CI pending.
+Release BLOCKED; no commit/push/merge/PR modification/Actions/tag/Release authorized.
+
+### 1. Baseline Verification — PASS
+
+Branch review/v013-atomic8-rf02-openssl; HEAD/origin review branch
+1be217bbb7cac3800aabf22b96d18397c5899dbb, tree ce4130e7e0823c75ea5e28be8c46c9756c30cbd4.
+main/origin/main 6515696cef5619c21dacdc3573c173912e08bbd9. Initial worktree clean,
+staging empty. Connected GitHub metadata confirms PR #49 OPEN, not merged, matching
+head/base refs. uv.lock blob 58efd17978106df9bb3345731bd00b187c4a456a.
+The existing 1403-line report SHA-256 is
+7d39b325f334baf1f5e9bbdac4b567574fdea91791c71af8e8776b198ff09f40 and remains an exact byte prefix.
+
+### 2. CI Failure Evidence
+
+[CI #223](https://github.com/WmsL2/agentforge/actions/runs/47766112632),
+[Security job](https://github.com/WmsL2/agentforge/actions/runs/47766112632/job/146451552571):
+actual retrieved log reports 30 known vulnerabilities in filelock 4.2.4 and pip-audit
+exit 1. 29 records list 4.3.0; CVE-2026-144405 lists 4.2.12. Full original log is
+retained without dropping records. This is not RF-02 Dockerfile execution failure.
+
+### 3. Official Advisory Verification — PASS for dated query
+
+Queried official OSV API for filelock 4.2.4 and 4.3.0 on 2026-12-07. The former
+returned exactly the same 30 CVE identities as CI; each official affected range
+matches the fixed version below. None is withdrawn. The 4.3.0 query returned no
+known records. GitHub reviewed database severity fields classify 25 LOW and five
+MODERATE; these are not 30 HIGH findings. Complete OSV records and matrix retained.
+
+| CVE | Official OSV/GHSA record | Severity | Fixed version |
+| --- | --- | --- | --- |
+| CVE-2026-144395 | [GHSA-22wc-j8c9-7gxg](https://osv.dev/vulnerability/GHSA-22wc-j8c9-7gxg) | MODERATE | 4.3.0 |
+| CVE-2026-144405 | [GHSA-386w-3w6q-9c53](https://osv.dev/vulnerability/GHSA-386w-3w6q-9c53) | LOW | 4.2.12 |
+| CVE-2026-144339 | [GHSA-57mc-wxv7-332q](https://osv.dev/vulnerability/GHSA-57mc-wxv7-332q) | LOW | 4.3.0 |
+| CVE-2026-144338 | [GHSA-5qxg-3g64-7g62](https://osv.dev/vulnerability/GHSA-5qxg-3g64-7g62) | LOW | 4.3.0 |
+| CVE-2026-144351 | [GHSA-69rv-9gxw-r2jh](https://osv.dev/vulnerability/GHSA-69rv-9gxw-r2jh) | LOW | 4.3.0 |
+| CVE-2026-144389 | [GHSA-6hxh-7x44-pwfg](https://osv.dev/vulnerability/GHSA-6hxh-7x44-pwfg) | LOW | 4.3.0 |
+| CVE-2026-144403 | [GHSA-6w8w-m5rc-xhvp](https://osv.dev/vulnerability/GHSA-6w8w-m5rc-xhvp) | LOW | 4.3.0 |
+| CVE-2026-144382 | [GHSA-7mx6-8qvh-pvc4](https://osv.dev/vulnerability/GHSA-7mx6-8qvh-pvc4) | LOW | 4.3.0 |
+| CVE-2026-144388 | [GHSA-8f2v-28m2-26xx](https://osv.dev/vulnerability/GHSA-8f2v-28m2-26xx) | LOW | 4.3.0 |
+| CVE-2026-144383 | [GHSA-8gxc-gmm5-cjc4](https://osv.dev/vulnerability/GHSA-8gxc-gmm5-cjc4) | LOW | 4.3.0 |
+| CVE-2026-144340 | [GHSA-c7vg-7rqj-fjhq](https://osv.dev/vulnerability/GHSA-c7vg-7rqj-fjhq) | MODERATE | 4.3.0 |
+| CVE-2026-144335 | [GHSA-cx2x-xp53-fq3w](https://osv.dev/vulnerability/GHSA-cx2x-xp53-fq3w) | MODERATE | 4.3.0 |
+| CVE-2026-144392 | [GHSA-f37p-fqrx-f498](https://osv.dev/vulnerability/GHSA-f37p-fqrx-f498) | LOW | 4.3.0 |
+| CVE-2026-144333 | [GHSA-f65c-c2qh-wf3m](https://osv.dev/vulnerability/GHSA-f65c-c2qh-wf3m) | LOW | 4.3.0 |
+| CVE-2026-144394 | [GHSA-fff3-xpx8-wvvv](https://osv.dev/vulnerability/GHSA-fff3-xpx8-wvvv) | LOW | 4.3.0 |
+| CVE-2026-144334 | [GHSA-fmp2-7mgr-gp5h](https://osv.dev/vulnerability/GHSA-fmp2-7mgr-gp5h) | MODERATE | 4.3.0 |
+| CVE-2026-144381 | [GHSA-gqj6-5294-r46r](https://osv.dev/vulnerability/GHSA-gqj6-5294-r46r) | LOW | 4.3.0 |
+| CVE-2026-144350 | [GHSA-gvhc-qmqx-22pq](https://osv.dev/vulnerability/GHSA-gvhc-qmqx-22pq) | LOW | 4.3.0 |
+| CVE-2026-144384 | [GHSA-h4mc-mqxc-5vrm](https://osv.dev/vulnerability/GHSA-h4mc-mqxc-5vrm) | LOW | 4.3.0 |
+| CVE-2026-144353 | [GHSA-hjx8-83j4-9x3q](https://osv.dev/vulnerability/GHSA-hjx8-83j4-9x3q) | LOW | 4.3.0 |
+| CVE-2026-144387 | [GHSA-j77v-qg7h-37qr](https://osv.dev/vulnerability/GHSA-j77v-qg7h-37qr) | LOW | 4.3.0 |
+| CVE-2026-144349 | [GHSA-jcf5-mpj4-xfg8](https://osv.dev/vulnerability/GHSA-jcf5-mpj4-xfg8) | MODERATE | 4.3.0 |
+| CVE-2026-144342 | [GHSA-jcqr-c9r9-vgjh](https://osv.dev/vulnerability/GHSA-jcqr-c9r9-vgjh) | LOW | 4.3.0 |
+| CVE-2026-144393 | [GHSA-jw9g-h6rh-jp8v](https://osv.dev/vulnerability/GHSA-jw9g-h6rh-jp8v) | LOW | 4.3.0 |
+| CVE-2026-144391 | [GHSA-q5j8-xrw5-8mhf](https://osv.dev/vulnerability/GHSA-q5j8-xrw5-8mhf) | LOW | 4.3.0 |
+| CVE-2026-144336 | [GHSA-qg3h-xpfc-449f](https://osv.dev/vulnerability/GHSA-qg3h-xpfc-449f) | LOW | 4.3.0 |
+| CVE-2026-144404 | [GHSA-qhq2-c99f-cqjv](https://osv.dev/vulnerability/GHSA-qhq2-c99f-cqjv) | LOW | 4.3.0 |
+| CVE-2026-144352 | [GHSA-v72p-9mx4-gh3c](https://osv.dev/vulnerability/GHSA-v72p-9mx4-gh3c) | LOW | 4.3.0 |
+| CVE-2026-144385 | [GHSA-vggp-mrgc-7g8j](https://osv.dev/vulnerability/GHSA-vggp-mrgc-7g8j) | LOW | 4.3.0 |
+| CVE-2026-144386 | [GHSA-x3f4-g3q6-f985](https://osv.dev/vulnerability/GHSA-x3f4-g3q6-f985) | LOW | 4.3.0 |
+
+Also retrieved [PyPI 4.3.0](https://pypi.org/project/filelock/4.3.0/),
+[release notes](https://github.com/tox-dev/filelock/releases/tag/4.3.0), and
+[upstream advisories](https://github.com/tox-dev/filelock/security/advisories).
+PyPI JSON confirms version/artifacts not yanked, Python >=3.11, no runtime Requires-Dist
+and no listed vulnerabilities. Project requires Python >=3.12. Release notes document
+Windows timeout/release behavior and POSIX subinterpreter limitations; local imports
+and dependency checks below pass, without claiming all platforms/consumers tested.
+GitHub unauthenticated API advisory/PR queries hit 403 rate limiting; official OSV
+records and the connected GitHub PR metadata supplied the required evidence instead.
+
+### 4. Dependency Graph Analysis
+
+Executed locked dev and no-dev trees. Dev chain remains project dev -> pre-commit
+4.6.2 -> virtualenv 21.14.13 -> filelock 4.3.0, with virtualenv -> python-discovery
+1.6.3 -> filelock also present. No-dev resolved tree contains no filelock. This is
+dependency selection evidence, not proof about any actual production environment.
+
+### 5. Exact Lockfile Changes
+
+Used uv 0.12.5 targeted --upgrade-package "filelock==4.3.0" with the backend project,
+trusted https://pypi.org/simple and unchanged TLS/hash verification. uv lock --check
+also executed inside backend, exit 0. Only filelock version and its official sdist/
+wheel URL/hash/size/upload metadata changed; hashes match retrieved PyPI JSON.
+No direct dependency, pyproject.toml or project version change. Full actual patch retained.
+
+### 6. Before/After Package Inventory
+
+Parsed both TOML files: 129 package records before and after. Exactly one record
+changed (filelock 4.2.4 -> 4.3.0); other 128 records exactly equal, including version,
+dependencies, sources, artifacts and hashes. All non-package top-level lock metadata
+unchanged. Project remains 0.13.0. No solver scope expansion.
+
+### 7. Dependency Compatibility
+
+uv sync --locked --dev synchronized the controlled existing backend/.venv. Installed
+filelock 4.3.0 matches lock. uv pip check checked 127 packages: all compatible.
+Actual imports and version commands pass for pre-commit 4.6.2 and virtualenv 21.14.13;
+python-discovery stays 1.6.3. No external hooks installed. Exact sync removed previously
+unlocked audit-tool dependencies from the project environment; those were not project
+lock changes. pip-audit was run separately in an isolated uvx environment.
+
+### 8. Local Test Results
+
+Same five-file regression: deployment contract, test_version, atomic6 security,
+config and operational observability: exit 0, 345 passed, 54 Pydantic warnings.
+Ruff check app tests cli: exit 0 PASS. Ruff format --check: exit 0, 517 formatted.
+ty check: exit 0 with the same two existing durability/executor warnings.
+git diff --check and authorized-scope/prefix checks PASS. All actual outputs retained.
+An initial uv tree attempt encountered sandbox cache permission errors and two snapshot
+copies used the wrong working-directory-relative path; no source was changed by them.
+Snapshots were then captured correctly; successful uv operations used an owned cache
+with authorized network access. No dependency gate or TLS check was bypassed.
+
+### 9. Security Audit Results — local PASS, future CI PENDING
+
+CI-matching pip-audit 2.10.1 ran via isolated uvx against actual synchronized project
+site-packages: exit 0, No known vulnerabilities found. JSON contains 127 dependencies,
+zero vulnerability entries; filelock 4.3.0 explicitly has an empty vulnerability list.
+All original 30 CVEs absent; no new local audit findings. This does not establish
+future PR CI PASS or an OS/container scan. No audit severity/ignore/exit policy changed.
+
+### 10. Documentation and History Preservation
+
+Only release preparation summary and this append updated besides uv.lock. All prior
+1403 report lines preserved byte-for-byte, including RF-02/RV01. Existing review ZIPs
+and dated official Debian evidence retained. No repeated OpenSSL implementation.
+OpenSSL remains SOURCE REMEDIATION IMPLEMENTED — IMAGE VERIFICATION PENDING.
+Original risk review deadline remains 2026-12-09; no renewed exception.
+
+### 11. Actual Diff and SHA-256 Manifest
+
+Review ZIP under .cache/atomic8-rf03-filelock contains candidate files, full report,
+original log, all 30 official records, lock inventory comparison, actual patch,
+tests/audit/tree evidence and final SHA-256 manifest. Report hash is external to
+avoid self-reference. All files outside the six authorized paths unchanged, notably
+Dockerfile, deployment tests, pyproject, app, migrations, frontend, Compose and CI.
+
+### 12. Final Git State
+
+Original branch/HEAD/tree/main refs unchanged; staging empty. Only uv.lock,
+docs/release-v0.13.md and this report modified locally/unstaged. No Git publication,
+Docker, WSL, APT, services, database or commercial Provider operations performed.
+
+### 13. Remaining Release Gates
+
+RF-03 review, separate Git authority and actual future PR Security Scan/full CI must
+pass. RF-02 actual image verification remains pending. Original risk deadline and
+operational deferrals unchanged. Release BLOCKED / NOT RELEASED; Atomic 8 not complete.
+
+Await ChatGPT Atomic 8 RF-03 Report Review.

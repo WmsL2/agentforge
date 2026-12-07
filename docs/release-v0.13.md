@@ -2,6 +2,13 @@
 
 **Release preparation — NOT RELEASED**
 
+RF-03 (2026-12-07): PR #49 CI #223 Security Scan failed on 30 filelock 4.2.4
+records (25 LOW, five MODERATE per official OSV/GHSA records). The local lock now
+selects 4.3.0 only; other 128 package records are unchanged. Local pip-audit 2.10.1
+reports no known vulnerabilities; actual future PR CI remains PENDING. RF-02
+OpenSSL image verification remains PENDING; release remains BLOCKED and the
+2026-12-09 risk re-review deadline is unchanged.
+
 Closeout prepared 2026-12-03 (Asia/Shanghai), integrated through PR #48 at main
 6515696cef5619c21dacdc3573c173912e08bbd9; Main #222 succeeded (18/18 jobs).
 RF-02 prepared 2026-12-07 is a local, unstaged security candidate, not covered by
