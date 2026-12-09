@@ -16,7 +16,12 @@ from sqlalchemy.schema import CreateSchema
 from app.db.models import User, WorkflowRun, Workspace, WorkspaceMembership
 from app.db.models.workflow.approval.model import ApprovalRequest
 from app.demo_business import seed
-from app.demo_business.domain import DEMO_WORKSPACE_ID, RefundPreparation
+from app.demo_business.domain import (
+    DEMO_WORKSPACE_ID,
+    PaymentStatus,
+    RefundPreparation,
+    RefundRequestStatus,
+)
 from app.demo_business.environment import (
     OPT_IN,
     SCHEMA_VERSION,
@@ -39,11 +44,17 @@ from app.demo_business.seed import HISTORICAL_RUN_ID, initialize_demo
 _INTEGRATION_OPT_IN = "AGENTFORGE_RUN_V014_DEMO_POSTGRES"
 
 
-async def _assert_rejected(connection: AsyncConnection, statement, sqlstate: str) -> None:
+async def _assert_rejected(
+    connection: AsyncConnection, statement, sqlstate: str, *, constraint_name: str | None = None
+) -> None:
     with pytest.raises(IntegrityError) as error:
         async with connection.begin_nested():
             await connection.execute(statement)
-    assert error.value.orig.sqlstate == sqlstate
+    original = error.value.orig
+    assert original.sqlstate == sqlstate
+    if constraint_name is not None:
+        # SQLAlchemy preserves the asyncpg error as the translated error's cause.
+        assert getattr(original.__cause__, "constraint_name", None) == constraint_name
 
 
 async def _verify_constraints(connection: AsyncConnection) -> None:
@@ -59,7 +70,13 @@ async def _verify_constraints(connection: AsyncConnection) -> None:
     payment = (
         (
             await connection.execute(
-                select(DemoPayment.__table__).where(DemoPayment.order_id == order["id"]).limit(1)
+                select(DemoPayment.__table__)
+                .where(
+                    DemoPayment.order_id == order["id"],
+                    DemoPayment.status == PaymentStatus.CAPTURED.value,
+                )
+                .order_by(DemoPayment.captured_at, DemoPayment.id)
+                .limit(1)
             )
         )
         .mappings()
@@ -74,6 +91,7 @@ async def _verify_constraints(connection: AsyncConnection) -> None:
             connection,
             DemoPayment.__table__.insert().values({**payment, "id": uuid4(), **overrides}),
             "23503",
+            constraint_name="fk_demo_payment_order",
         )
 
     for overrides in ({"total_minor": 0}, {"status": "UNKNOWN"}, {"currency": "USD"}):
@@ -93,21 +111,92 @@ async def _verify_constraints(connection: AsyncConnection) -> None:
             {**request, "id": uuid4(), "amount_minor": request["amount_minor"] - 1}
         ),
         "23503",
+        constraint_name="fk_demo_request_payment",
     )
+
+    probe_request_id = uuid4()
+    await connection.execute(
+        DemoRefundRequest.__table__.insert().values(
+            {
+                **request,
+                "id": probe_request_id,
+                "workspace_id": payment["workspace_id"],
+                "customer_id": payment["customer_id"],
+                "order_id": payment["order_id"],
+                "payment_id": payment["id"],
+                "amount_minor": payment["captured_minor"],
+                "currency": payment["currency"],
+                "payload_digest": sha256(probe_request_id.bytes).hexdigest(),
+                "expires_at": datetime.now(UTC) + timedelta(hours=1),
+                "status": RefundRequestStatus.PREPARED.value,
+            }
+        )
+    )
+    conflicting_ledgers = await connection.scalar(
+        select(func.count())
+        .select_from(DemoRefundLedger)
+        .where(
+            (DemoRefundLedger.payment_id == payment["id"])
+            | (DemoRefundLedger.refund_request_id == probe_request_id)
+        )
+    )
+    assert conflicting_ledgers == 0
+
+    probe_ledger = {
+        "id": uuid4(),
+        "workspace_id": payment["workspace_id"],
+        "payment_id": payment["id"],
+        "refund_request_id": probe_request_id,
+        "run_id": request["run_id"],
+        "amount_minor": payment["captured_minor"],
+        "currency": payment["currency"],
+        "status": "COMMITTED",
+        "committed_at": datetime.now(UTC),
+    }
+    # The same ledger, with the full amount, must satisfy every constraint.
+    async with connection.begin_nested() as control:
+        await connection.execute(DemoRefundLedger.__table__.insert().values(probe_ledger))
+        await control.rollback()
+
+    mismatched_amount = payment["captured_minor"] - 1
+    assert mismatched_amount > 0
     await _assert_rejected(
         connection,
         DemoRefundLedger.__table__.insert().values(
-            {**ledger, "id": uuid4(), "amount_minor": ledger["amount_minor"] - 1}
+            {**probe_ledger, "amount_minor": mismatched_amount}
         ),
         "23503",
+        constraint_name="fk_demo_ledger_request",
     )
+
+    # The historical duplicate hits both unique keys. Check each definition in the catalog.
+    unique_constraints = await connection.execute(
+        text(
+            """
+            SELECT conname, pg_catalog.pg_get_constraintdef(oid)
+            FROM pg_catalog.pg_constraint
+            WHERE conrelid = pg_catalog.to_regclass(:table_name) AND contype = 'u'
+            """
+        ),
+        {"table_name": DemoRefundLedger.__table__.fullname},
+    )
+    assert dict(unique_constraints.tuples().all()) == {
+        "uq_demo_ledger_payment": "UNIQUE (workspace_id, payment_id)",
+        "uq_demo_ledger_request": "UNIQUE (refund_request_id)",
+    }
     await _assert_rejected(
         connection, DemoRefundLedger.__table__.insert().values({**ledger, "id": uuid4()}), "23505"
     )
     alternate_request = uuid4()
     await connection.execute(
         DemoRefundRequest.__table__.insert().values(
-            {**request, "id": alternate_request, "status": "PREPARED"}
+            {
+                **request,
+                "id": alternate_request,
+                "payload_digest": sha256(alternate_request.bytes).hexdigest(),
+                "expires_at": datetime.now(UTC) + timedelta(hours=1),
+                "status": RefundRequestStatus.PREPARED.value,
+            }
         )
     )
     await _assert_rejected(
@@ -116,6 +205,7 @@ async def _verify_constraints(connection: AsyncConnection) -> None:
             {**ledger, "id": uuid4(), "refund_request_id": alternate_request}
         ),
         "23505",
+        constraint_name="uq_demo_ledger_payment",
     )
 
 
@@ -315,6 +405,14 @@ async def _run_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
                 assert await repo.get_order(DEMO_WORKSPACE_ID, added.id) is added
                 raise RuntimeError("rollback repository probe")
 
+        fixture_counts = (
+            (Workspace, 1),
+            (DemoOrder, 5),
+            (DemoPayment, 7),
+            (DemoRefundRequest, 1),
+            (DemoRefundLedger, 1),
+            (ApprovalRequest, 0),
+        )
         # Independent sessions observe the committed bootstrap and deterministic identities.
         async with AsyncSession(bind=engine) as session:
             assert (await session.get(Workspace, DEMO_WORKSPACE_ID)) is not None
@@ -334,14 +432,8 @@ async def _run_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
                 and user.hashed_password is None
                 for user in users
             )
-            for model, count in (
-                (DemoOrder, 5),
-                (DemoPayment, 7),
-                (DemoRefundRequest, 1),
-                (DemoRefundLedger, 1),
-            ):
+            for model, count in fixture_counts:
                 assert await session.scalar(select(func.count()).select_from(model)) == count
-            assert await session.scalar(select(func.count()).select_from(ApprovalRequest)) == 0
             run = await session.get(WorkflowRun, HISTORICAL_RUN_ID)
             assert run.status == "completed" and run.execution_claim_token is None
         await _check_repository_boundaries(engine)
@@ -352,6 +444,9 @@ async def _run_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
             with pytest.raises(DemoIsolationError, match="Unexpected data"):
                 await seed._initialize_transaction(connection, ownership)
             await transaction.rollback()
+        async with AsyncSession(bind=engine) as session:
+            for model, count in fixture_counts:
+                assert await session.scalar(select(func.count()).select_from(model)) == count
         assert not await initialize_demo()
         assert len(DemoBase.metadata.sorted_tables) == 4
         await _verify_repository_commit(engine)

@@ -130,3 +130,15 @@ CI 使用 asyncpg 0.31.0 和 SQLAlchemy 2.0.52，与 `backend/uv.lock` 一致。
 静态解析确认基线与修正后的 CI 文件均定义 19 个作业，其中包括 1 个按条件执行的 Docker 作业。CI 文件仅修改专用单测验收计数。
 
 本轮真实 PostgreSQL 验证为 NOT RUN。修正后的 `verify-migrated` 和生命周期均待在专用 CI 环境验证。
+
+## 2026-12-09 CI Failure Correction 02
+
+PR #52 的 CI #231 成功配置 PostgreSQL、安装 pgvector 0.8.7、迁移至 `0046_add_workflow_run_actor_identity` 并完成迁移后的目录核验。Correction 01 已在真实 CI 验证。常规 pytest 通过 108 项，单测 JUnit 记录 0 失败、0 错误、0 跳过。专用 PostgreSQL 生命周期执行 1 项并失败，其余 17 个适用作业通过，Docker 按条件跳过。[CI #231](https://github.com/WmsL2/agentforge/actions/runs/48245413895) · [作业日志](https://github.com/WmsL2/agentforge/actions/runs/48245413895/job/148102562604)
+
+失败位于 `_verify_constraints()` 的账本金额探针。原探针复制已提交的 DEMO-004 账本，虽然更换了账本主键并修改了金额，但仍复用已有账本的付款和请求。该插入同时违反 `fk_demo_ledger_request` 和两个账本唯一键。此次 PostgreSQL 先报告 `uq_demo_ledger_payment`，实际 SQLSTATE 为 `23505`，外键探针预期为 `23503`。
+
+修正后的探针选取 DEMO-001 的一笔已捕获付款，建立使用其完整金额的新 `PREPARED` 请求，沿用既有合成 Run、Workflow 和 actor。测试确认该付款与新请求均无账本。同一笔全额 `COMMITTED` 合成账本先在独立 savepoint 内验证并回滚，再只减少 1 个最小货币单位，要求 `23503` 和 `fk_demo_ledger_request` 同时匹配。约束名取自异常链中 asyncpg 的 `constraint_name` 字段。
+
+DEMO-004 仍用于重复账本测试。同一请求的重复账本要求 `23505`。相同付款配不同有效请求时要求 `23505` 和 `uq_demo_ledger_payment`。生命周期同时用 `pg_constraint` 核对付款和请求两个唯一约束及其列。拒绝探针使用 savepoint，临时 Workspace、请求和账本均在外层回滚范围内。回滚后以独立 Session 核对原有计数，随后保留精确重复初始化断言。探针不创建审批或退款授权。
+
+本地使用现有 `backend/.venv` 运行隔离单测，108 项通过，0 失败、0 错误、0 跳过。授权测试文件的 Ruff lint、Ruff format check、Python AST 和 `git diff --check` 通过。CI 配置未修改，门槛仍为 108 项单测和 1 项生命周期。PostgreSQL 生命周期重新验证为 NOT RUN。
