@@ -190,7 +190,7 @@ async def verify_database(connection: AsyncConnection, ownership: str) -> bool:
             await connection.execute(
                 text(
                     """
-            SELECT nspname, relname, relkind
+            SELECT nspname, relname, CAST(relkind AS TEXT) AS relkind
             FROM pg_catalog.pg_class JOIN pg_catalog.pg_namespace
                  ON pg_namespace.oid = pg_class.relnamespace
             WHERE nspname IN ('public', :schema) AND relkind NOT IN ('i', 'I')
@@ -208,7 +208,15 @@ async def verify_database(connection: AsyncConnection, ownership: str) -> bool:
             (DEMO_SCHEMA, table.name, "r") for table in DemoBase.metadata.tables.values()
         )
     if relations != expected:
-        raise DemoIsolationError("Unknown or partially initialized relation inventory")
+        missing = expected - relations
+        unexpected = relations - expected
+        limit = 10
+        raise DemoIsolationError(
+            "Unknown or partially initialized relation inventory "
+            f"(showing up to {limit} per set): "
+            f"missing ({len(missing)}) {sorted(missing, key=repr)[:limit]!r}; "
+            f"unexpected ({len(unexpected)}) {sorted(unexpected, key=repr)[:limit]!r}"
+        )
 
     locked = [f'public."{table}"' for table in PLATFORM_TABLES]
     if installed:

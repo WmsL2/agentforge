@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy.engine import Connection, RootTransaction
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from app.demo_business import environment
+from app.demo_business import environment, seed
 from app.demo_business.domain import DEMO_WORKSPACE_ID
 from app.demo_business.models import DEMO_SCHEMA, DemoBase
 
@@ -130,15 +130,27 @@ def test_wrong_server_identity_or_ownership_stops_before_locks_or_writes(identit
 
 
 @pytest.mark.parametrize(
-    ("installed", "partial", "revision"),
+    ("installed", "missing", "unexpected", "revision"),
     [
-        (False, False, environment.HEAD_REVISION),
-        (True, False, environment.HEAD_REVISION),
-        (True, True, environment.HEAD_REVISION),
-        (False, False, "wrong"),
+        pytest.param(False, None, None, environment.HEAD_REVISION, id="fresh"),
+        pytest.param(True, None, None, environment.HEAD_REVISION, id="installed"),
+        pytest.param(
+            True, (DEMO_SCHEMA, "demo_orders", "r"), None, environment.HEAD_REVISION, id="missing"
+        ),
+        pytest.param(
+            False, None, ("public", "unknown_view", "v"), environment.HEAD_REVISION, id="unexpected"
+        ),
+        pytest.param(
+            False,
+            ("public", "users", "r"),
+            ("public", "users", "v"),
+            environment.HEAD_REVISION,
+            id="wrong-kind",
+        ),
+        pytest.param(False, None, None, "wrong", id="wrong-revision"),
     ],
 )
-def test_database_inventory_and_revision(installed, partial, revision):
+def test_database_inventory_and_revision(monkeypatch, installed, missing, unexpected, revision):
     schemas = [("public", None)]
     relations = [("public", table, "r") for table in environment.PLATFORM_TABLES]
     if installed:
@@ -146,8 +158,10 @@ def test_database_inventory_and_revision(installed, partial, revision):
         relations.extend(
             (DEMO_SCHEMA, table.name, "r") for table in DemoBase.metadata.sorted_tables
         )
-    if partial:
-        relations.pop()
+    if missing:
+        relations.remove(missing)
+    if unexpected:
+        relations.append(unexpected)
     connection = AsyncMock()
     connection.execute.side_effect = [
         _result(
@@ -160,12 +174,34 @@ def test_database_inventory_and_revision(installed, partial, revision):
     ]
     connection.scalar.return_value = environment.ROLE
     connection.scalars.return_value = SimpleNamespace(all=lambda: [revision])
-    if partial or revision != environment.HEAD_REVISION:
-        with pytest.raises(environment.DemoIsolationError):
+    if missing or unexpected:
+        verify_rows = AsyncMock()
+        monkeypatch.setattr(seed, "_verify_rows", verify_rows)
+        with pytest.raises(
+            environment.DemoIsolationError,
+            match=r"^Unknown or partially initialized relation inventory",
+        ) as rejection:
+            asyncio.run(seed._initialize_transaction(connection, OWNERSHIP))
+        expected_missing = [missing] if missing else []
+        expected_unexpected = [unexpected] if unexpected else []
+        assert (
+            f"missing ({len(expected_missing)}) {expected_missing}; "
+            f"unexpected ({len(expected_unexpected)}) {expected_unexpected}"
+        ) in str(rejection.value)
+        # Identity, advisory lock, schema inventory and relation inventory only.
+        assert connection.execute.await_count == 4
+        connection.scalars.assert_not_awaited()
+        connection.run_sync.assert_not_awaited()
+        verify_rows.assert_not_awaited()
+    elif revision != environment.HEAD_REVISION:
+        with pytest.raises(environment.DemoIsolationError, match="required migration head"):
             asyncio.run(environment.verify_database(connection, OWNERSHIP))
-        assert not any("CREATE" in str(call.args[0]) for call in connection.execute.call_args_list)
     else:
         assert asyncio.run(environment.verify_database(connection, OWNERSHIP)) is installed
+    inventory_query = " ".join(str(connection.execute.await_args_list[3].args[0]).split())
+    assert inventory_query.startswith(
+        "SELECT nspname, relname, CAST(relkind AS TEXT) AS relkind FROM "
+    )
 
 
 def test_import_creates_no_engine_or_runtime_registration():

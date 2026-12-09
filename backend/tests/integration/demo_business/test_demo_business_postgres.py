@@ -251,6 +251,20 @@ async def _run_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
         # Provisioning is external. This lifecycle requires a fresh migrated database.
         async with engine.connect() as connection, connection.begin() as transaction:
             await _require_empty_database(connection, ownership)
+            relations = (
+                await connection.execute(
+                    text(
+                        """
+                        SELECT nspname, relname, CAST(relkind AS TEXT) AS relkind
+                        FROM pg_catalog.pg_class JOIN pg_catalog.pg_namespace
+                             ON pg_namespace.oid = pg_class.relnamespace
+                        WHERE nspname IN ('public', :schema) AND relkind NOT IN ('i', 'I')
+                        """
+                    ),
+                    {"schema": DEMO_SCHEMA},
+                )
+            ).all()
+            assert relations and all(isinstance(row.relkind, str) for row in relations)
             await connection.execute(
                 User.__table__.insert().values(
                     email="unknown-demo-probe@example.invalid",

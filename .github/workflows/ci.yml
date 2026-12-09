@@ -1453,5 +1453,5 @@ jobs:
             return "$status"
           }
 
-          run_suite unit 106 tests/demo_business -q
+          run_suite unit 108 tests/demo_business -q
           run_suite postgres 1 tests/integration/demo_business/test_demo_business_postgres.py -v --tb=short

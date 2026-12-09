@@ -116,3 +116,17 @@ GitHub Actions 在 Job 结束后销毁其临时 PostgreSQL 服务。配置脚本
 - 关系清单核验不构成完整 DDL 指纹认证。
 - `RefundPreparation` 和合成历史记录均不提供运行时退款授权。申请摘要真实性、当前 actor 权限、审批绑定、执行权和退款幂等由后续 Atomic 实现。
 - 真实 PostgreSQL 与常规 pytest／CI 集成验证均为 NOT RUN。独立 CI Job 待审查和实际执行。
+
+## 2026-12-09 CI Failure Correction 01
+
+[PR #52](https://github.com/WmsL2/agentforge/pull/52) 的 [CI #230](https://github.com/WmsL2/agentforge/actions/runs/48215678125) 有 17 个作业通过、1 个失败、1 个 Docker 作业按条件跳过。专用作业 `v014-atomic2-demo-business-postgres` 成功配置 PostgreSQL、安装 pgvector 0.8.7，并将 Alembic 升级至 `0046_add_workflow_run_actor_identity`。紧接着，`verify-migrated` 在关系清单比较处报出 `verify-migrated rejected: Unknown or partially initialized relation inventory`。后续常规单测和 PostgreSQL 生命周期用例均未执行。[作业日志](https://github.com/WmsL2/agentforge/actions/runs/48215678125/job/148002739540)
+
+CI 使用 asyncpg 0.31.0 和 SQLAlchemy 2.0.52，与 `backend/uv.lock` 一致。PostgreSQL 16 的 `pg_class.relkind` 是内部 `char`。asyncpg 将其 OID 注册到返回 `bytes` 的二进制 codec，而现有清单和旧单测都使用 Python `str`。因此即使表名一致，`b'r'` 与 `'r'` 也会使严格比较失败。日志未记录实际关系三元组，尚无法排除彼时数据库中还有其他差异。[PostgreSQL 16 目录定义](https://www.postgresql.org/docs/16/catalog-pg-class.html) · [asyncpg 0.31.0 codec 源码](https://raw.githubusercontent.com/MagicStack/asyncpg/v0.31.0/asyncpg/protocol/codecs/pgproto.pyx)
+
+按 `down_revision` 静态追踪至 `0046` 的 44 个迁移版本。扣除已删除的 `user_slash_commands`、`message_ratings` 和 `conversation_shares`，计入 Alembic 管理的 `alembic_version` 后，19 张平台表的名称与 `PLATFORM_TABLES` 完全一致。目录查询将投影中的 `relkind` 转为 `TEXT`，保留 schema 范围、索引类别过滤及严格集合比较。关系不匹配时保留 `DemoIsolationError` 及原消息前缀，追加缺失和意外关系的总数以及每组最多 10 个按确定顺序输出的三元组。
+
+使用现有 `backend/.venv` 离线收集并通过了全部 108 个演示业务单测，0 失败、0 错误、0 跳过。回归覆盖 SQL 转型、匹配清单、缺表、额外关系、关系类别错误、诊断内容及拒绝后无进一步表锁、schema 创建或写入。专用 CI 的单测验收计数由 106 调整至 108，原有 0 失败、0 错误、0 跳过要求继续适用。已有的 PostgreSQL 生命周期用例添加了真实驱动返回字符串关系类别的断言，生命周期验收仍为 1 项。
+
+静态解析确认基线与修正后的 CI 文件均定义 19 个作业，其中包括 1 个按条件执行的 Docker 作业。CI 文件仅修改专用单测验收计数。
+
+本轮真实 PostgreSQL 验证为 NOT RUN。修正后的 `verify-migrated` 和生命周期均待在专用 CI 环境验证。
