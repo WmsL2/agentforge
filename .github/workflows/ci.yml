@@ -1355,3 +1355,103 @@ jobs:
         working-directory: frontend
       - name: Run and verify isolated connected demonstration
         run: python3 scripts/atomic7/run.py
+
+  v014-atomic2-demo-business-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg16-bookworm
+        env:
+          # Synthetic bootstrap fixture for this disposable service only.
+          POSTGRES_USER: agentforge_v014_ci_admin
+          POSTGRES_PASSWORD: v014-atomic2-synthetic-service-only
+          POSTGRES_DB: agentforge_v014_ci_bootstrap
+        ports:
+          - 18804:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U agentforge_v014_ci_admin -d agentforge_v014_ci_bootstrap"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      AGENTFORGE_V014_DEMO: "1"
+      AGENTFORGE_RUN_V014_DEMO_POSTGRES: "1"
+      AGENTFORGE_ENV_FILE: "none"
+      ENVIRONMENT: local
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: "18804"
+      POSTGRES_DB: agentforge_v014_demo_verify
+      POSTGRES_USER: agentforge_v014_demo
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v4
+        with:
+          version: "latest"
+      - run: uv python install 3.12
+      - run: uv sync --directory backend --dev --frozen
+
+      - name: Provision the disposable PostgreSQL database
+        env:
+          AGENTFORGE_V014_CI_PROVISION: "1"
+          AGENTFORGE_V014_BOOTSTRAP_PASSWORD: v014-atomic2-synthetic-service-only
+        run: uv run --directory backend --no-sync python ../scripts/v014/atomic2/provision_demo_database.py provision
+
+      - name: Migrate as the demo role and verify the empty database
+        run: |
+          uv run --directory backend --no-sync alembic upgrade head
+          uv run --directory backend --no-sync python ../scripts/v014/atomic2/provision_demo_database.py verify-migrated
+
+      - name: Run normal unit tests and the dedicated PostgreSQL lifecycle
+        shell: bash
+        run: |
+          reports="$(mktemp -d "$RUNNER_TEMP/agentforge-v014-atomic2.XXXXXX")"
+
+          run_suite() {
+            local suite="$1" expected="$2" status=0
+            shift 2
+            local report="$reports/$suite.xml"
+            uv run --directory backend --no-sync pytest "$@" \
+              -o junit_logging=no --junitxml="$report" || status=$?
+            uv run --directory backend --no-sync python - "$report" "$suite" "$expected" <<'PY'
+          import os
+          import sys
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          report, label, expected = sys.argv[1:]
+          path = Path(report)
+          data = path.read_bytes()
+          if os.environ["POSTGRES_PASSWORD"].encode() in data:
+              path.unlink()
+              raise SystemExit("Unexpected credential in temporary JUnit XML")
+
+          root = ET.fromstring(data)
+          suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
+          counts = {key: sum(int(s.attrib[key]) for s in suites)
+                    for key in ("tests", "failures", "errors", "skipped")}
+          cases = list(root.iter("testcase"))
+          wanted = {"tests": int(expected), "failures": 0, "errors": 0, "skipped": 0}
+          print(f"{label} JUnit counts: {counts}")
+          if counts != wanted or len(cases) != int(expected) or any(
+              case.find(tag) is not None for case in cases
+              for tag in ("failure", "error", "skipped")
+          ):
+              raise SystemExit(f"{label} execution gate failed")
+          if label == "postgres" and (
+              cases[0].get("name") != "test_dedicated_demo_postgres_lifecycle"
+              or cases[0].get("classname", "").split(".")[-1] != "test_demo_business_postgres"
+          ):
+              raise SystemExit("The expected PostgreSQL lifecycle case did not execute")
+          PY
+            return "$status"
+          }
+
+          run_suite unit 108 tests/demo_business -q
+          run_suite postgres 1 tests/integration/demo_business/test_demo_business_postgres.py -v --tb=short
