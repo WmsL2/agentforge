@@ -5,37 +5,55 @@ ARG UV_IMAGE=ghcr.io/astral-sh/uv:latest
 FROM ${UV_IMAGE} AS uv_binary
 
 # Shared Debian security environment for both dependency builds and runtime.
-# Debian security floors: libzstd1 plus the trixie OpenSSL package group.
+# Debian security floors: glibc, libzstd1 and the trixie OpenSSL package group.
 FROM ${PYTHON_IMAGE} AS security_base
 RUN set -eu; \
     . /etc/os-release; \
     openssl_packages=''; \
     case "${ID}:${VERSION_CODENAME}" in \
         debian:bookworm) \
+            glibc_minimum='2.36-9+deb12u15'; \
             zstd_minimum='1.5.4+dfsg2-5+deb12u1'; \
             printf 'OpenSSL target CVEs: not applicable to Debian bookworm\n' ;; \
         debian:trixie) \
+            glibc_minimum='2.41-12+deb13u6'; \
             zstd_minimum='1.5.7+dfsg-1+deb13u1'; \
             openssl_minimum='3.5.10-1~deb13u1'; \
             openssl_packages='libssl3t64 openssl openssl-provider-legacy' ;; \
         *) echo 'No verified security package contract for this base release' >&2; exit 1 ;; \
     esac; \
+    package_minimum() { \
+        case "$1" in \
+            libc6|libc-bin) printf '%s\n' "$glibc_minimum" ;; \
+            libzstd1) printf '%s\n' "$zstd_minimum" ;; \
+            *) printf '%s\n' "$openssl_minimum" ;; \
+        esac; \
+    }; \
     query_package() { \
-        awk -F '|' -v name="$1" '$1 == name { count++; state=$2; version=$3 } END { if (count == 0) print "absent"; else if (count != 1 || state != "install ok installed" || version == "") exit 1; else print version }' /tmp/agentforge-packages; \
+        awk -F '|' -v name="$1" '\
+            NF != 3 || $1 == "" { malformed=1 } \
+            $1 == name { count++; state=$2; version=$3 } \
+            END { \
+                if (malformed) exit 1; \
+                if (count == 0) print "absent"; \
+                else if (count != 1 || state != "install ok installed" || version == "" || version == "absent") exit 1; \
+                else print version \
+            }' /tmp/agentforge-packages; \
     }; \
     dpkg-query -W -f='${Package}|${Status}|${Version}\n' > /tmp/agentforge-packages || exit 1; \
     : > /tmp/agentforge-original-packages; \
     set --; \
-    for package in libzstd1 $openssl_packages; do \
+    for package in libc6 libc-bin libzstd1 $openssl_packages; do \
         installed="$(query_package "$package")" || exit 1; \
         if [ "$installed" = absent ]; then \
-            [ "$package" != libzstd1 ] || exit 1; \
+            case "$package" in libc6|libc-bin|libzstd1) exit 1 ;; esac; \
             printf 'security package absent: %s %s\n' "$VERSION_CODENAME" "$package"; \
             continue; \
         fi; \
+        dpkg --validate-version "$installed" || exit 1; \
         printf 'security package installed: %s %s %s\n' "$VERSION_CODENAME" "$package" "$installed"; \
         printf '%s|%s\n' "$package" "$installed" >> /tmp/agentforge-original-packages; \
-        if [ "$package" = libzstd1 ]; then minimum="$zstd_minimum"; else minimum="$openssl_minimum"; fi; \
+        minimum="$(package_minimum "$package")"; \
         if dpkg --compare-versions "$installed" ge "$minimum"; then :; \
         else \
             comparison_status=$?; \
@@ -58,15 +76,17 @@ RUN set -eu; \
             install -y --no-install-recommends --only-upgrade --no-remove "$@" || exit 1; \
     fi; \
     dpkg-query -W -f='${Package}|${Status}|${Version}\n' > /tmp/agentforge-packages || exit 1; \
-    for package in libzstd1 $openssl_packages; do \
+    for package in libc6 libc-bin libzstd1 $openssl_packages; do \
         previous="$(awk -F '|' -v name="$package" '$1 == name { print $2 }' /tmp/agentforge-original-packages)" || exit 1; \
         installed="$(query_package "$package")" || exit 1; \
         if [ "$installed" = absent ]; then \
-            [ -z "$previous" ] && [ "$package" != libzstd1 ] || exit 1; \
+            case "$package" in libc6|libc-bin|libzstd1) exit 1 ;; esac; \
+            [ -z "$previous" ] || exit 1; \
             printf 'security package final absent: %s %s\n' "$VERSION_CODENAME" "$package"; \
             continue; \
         fi; \
-        if [ "$package" = libzstd1 ]; then minimum="$zstd_minimum"; else minimum="$openssl_minimum"; fi; \
+        dpkg --validate-version "$installed" || exit 1; \
+        minimum="$(package_minimum "$package")"; \
         dpkg --compare-versions "$installed" ge "$minimum" || exit 1; \
         if [ -n "$previous" ]; then dpkg --compare-versions "$installed" ge "$previous" || exit 1; fi; \
         printf 'security package verified: %s %s %s\n' "$VERSION_CODENAME" "$package" "$installed"; \

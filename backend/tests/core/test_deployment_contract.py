@@ -89,6 +89,8 @@ def test_shared_security_base_enforces_targeted_debian_fix():
     assert run.startswith("set -eu;")
     assert ". /etc/os-release;" in run
     assert 'case "${ID}:${VERSION_CODENAME}" in' in run
+    assert "glibc_minimum='2.36-9+deb12u15'" in run
+    assert "glibc_minimum='2.41-12+deb13u6'" in run
     assert "zstd_minimum='1.5.4+dfsg2-5+deb12u1'" in run
     assert "zstd_minimum='1.5.7+dfsg-1+deb13u1'" in run
     assert "openssl_minimum='3.5.10-1~deb13u1'" in run
@@ -97,7 +99,9 @@ def test_shared_security_base_enforces_targeted_debian_fix():
     query = "dpkg-query -W -f='${Package}|${Status}|${Version}\\n'"
     assert run.count(query) == 2
     assert 'state != "install ok installed"' in run and "count != 1" in run
-    assert '[ "$package" != libzstd1 ] || exit 1' in run
+    assert run.count('case "$package" in libc6|libc-bin|libzstd1) exit 1 ;; esac') == 2
+    assert run.count("for package in libc6 libc-bin libzstd1 $openssl_packages; do") == 2
+    assert run.count('dpkg --validate-version "$installed" || exit 1') == 2
     assert 'dpkg --compare-versions "$installed" ge "$minimum"' in run
     assert 'dpkg --compare-versions "$installed" ge "$previous" || exit 1' in run
     assert 'if [ "$#" -gt 0 ]; then' in run
@@ -142,11 +146,14 @@ if tool == 'dpkg-query':
     if data.get('query_failure_at') == data['queries']:
         stop(42)
     for name, row in data['packages'].items():
-        print(name + '|' + row['status'] + '|' + row['version'])
+        entry = name + '|' + row['status'] + '|' + row['version']
+        print(entry + '|extra' if name == data.get('malformed') else entry)
         if data.get('duplicate') == name:
-            print(name + '|' + row['status'] + '|' + row['version'])
+            print(entry)
     stop(0)
 if tool == 'dpkg':
+    if len(args) == 2 and args[0] == '--validate-version':
+        stop(1 if args[1] == data.get('invalid_version') else 0)
     if len(args) != 4 or args[0] != '--compare-versions' or args[2] != 'ge':
         stop(42)
     ranks = data['version_order']
@@ -198,14 +205,15 @@ def _run_security_base(tmp_path, scenario):
     command.write_text(_FAKE_SECURITY_COMMAND, encoding="utf-8")
     binary = work / "bin"
     binary.mkdir()
-    for tool in ("dpkg-query", "dpkg", "apt-get", "rm"):
+    commands = {
+        tool: [Path(sys.executable).as_posix(), command.as_posix(), tool]
+        for tool in ("dpkg-query", "dpkg", "apt-get", "rm")
+    }
+    commands.update({tool: [f"/usr/bin/{tool}"] for tool in ("awk", "mkdir")})
+    for tool, argv in commands.items():
         wrapper = binary / tool
         wrapper.write_text(
-            "#!/bin/sh\nexec "
-            + " ".join(
-                map(shlex.quote, [Path(sys.executable).as_posix(), command.as_posix(), tool])
-            )
-            + ' "$@"\n',
+            "#!/bin/sh\nexec " + " ".join(map(shlex.quote, argv)) + ' "$@"\n',
             encoding="utf-8",
             newline="\n",
         )
@@ -225,7 +233,7 @@ def _run_security_base(tmp_path, scenario):
         'RF02_BIN="$(/usr/bin/cygpath -u "$RF02_BIN")" || exit 1; ' if os.name == "nt" else ""
     )
     result = subprocess.run(
-        [str(shell), "-c", preamble + 'PATH="$RF02_BIN:/usr/bin:$PATH"; export PATH; ' + run],
+        [str(shell), "-c", preamble + 'PATH="$RF02_BIN"; export PATH; ' + run],
         cwd=work,
         env=env,
         capture_output=True,
@@ -385,6 +393,10 @@ def test_security_base_behavior(tmp_path, case):
             data["candidates"]["libzstd1"] = zstd_old
         elif case == "zstd-removal":
             data["remove_after"] = "libzstd1"
+    glibc_floor = "2.36-9+deb12u15" if data["release"] == "bookworm" else "2.41-12+deb13u6"
+    data["version_order"][glibc_floor] = 1
+    for name in ("libc6", "libc-bin"):
+        packages[name] = {"status": "install ok installed", "version": glibc_floor}
     original = json.loads(json.dumps(packages))
     result, final, work = _run_security_base(tmp_path, data)
     if case == "unknown-release":
@@ -451,6 +463,132 @@ def test_security_base_behavior(tmp_path, case):
             assert len(apt) == 2 and final["queries"] == 2
     if case.startswith("dependency-"):
         assert "openssl-provider-legacy" not in final["selected"]
+
+
+@pytest.mark.parametrize(
+    ("release", "case", "selected", "apt_attempts", "exit_code"),
+    [
+        ("bookworm", "compliant", [], 0, 0),
+        ("bookworm", "both-old", ["libc6", "libc-bin"], 2, 0),
+        ("trixie", "compliant", [], 0, 0),
+        ("trixie", "both-old", ["libc6", "libc-bin"], 2, 0),
+        ("trixie", "libc6-old", ["libc6"], 2, 0),
+        ("trixie", "libc-bin-old", ["libc-bin"], 2, 0),
+        ("bookworm", "newer", [], 0, 0),
+        ("trixie", "newer-candidate", ["libc6"], 2, 0),
+        ("bookworm", "missing-libc6", [], 0, 1),
+        ("trixie", "missing-libc-bin", [], 0, 1),
+        ("trixie", "duplicate", [], 0, 1),
+        ("trixie", "bad-status", [], 0, 1),
+        ("trixie", "malformed", [], 0, 1),
+        ("trixie", "invalid-version", [], 0, 1),
+        ("trixie", "comparison-error", [], 0, 2),
+        ("trixie", "update-failure", [], 1, 1),
+        ("trixie", "install-failure", [], 2, 1),
+        ("bookworm", "below-floor-after", ["libc6"], 2, 1),
+        ("trixie", "removed-after", ["libc6"], 2, 1),
+        ("trixie", "downgraded-after", ["libc6"], 2, 1),
+        ("trixie", "combined", ["libc6", "libc-bin", "libzstd1", "libssl3t64", "openssl"], 2, 0),
+        ("sid", "unknown-release", [], 0, 1),
+    ],
+)
+def test_glibc_security_base_behavior(tmp_path, release, case, selected, apt_attempts, exit_code):
+    old, floor, newer = (
+        ("2.36-9+deb12u14", "2.36-9+deb12u15", "2.36-9+deb12u16")
+        if release == "bookworm"
+        else ("2.41-12+deb13u5", "2.41-12+deb13u6", "2.41-12+deb13u7")
+    )
+    zstd_old = "1.5.7+dfsg-1"
+    zstd_floor = "1.5.4+dfsg2-5+deb12u1" if release == "bookworm" else "1.5.7+dfsg-1+deb13u1"
+    ssl_old, ssl_floor = "3.5.9-1~deb13u1", "3.5.10-1~deb13u1"
+    candidates = {"libc6": floor, "libc-bin": floor, "libzstd1": zstd_floor}
+    packages = {
+        name: {"status": "install ok installed", "version": version}
+        for name, version in candidates.items()
+    }
+    data = {
+        "release": release,
+        "packages": packages,
+        "calls": [],
+        "candidates": candidates,
+        "version_order": {
+            old: 0,
+            floor: 1,
+            newer: 2,
+            zstd_old: 0,
+            zstd_floor: 1,
+            ssl_old: 0,
+            ssl_floor: 1,
+        },
+    }
+    if case in {"both-old", "combined"}:
+        packages["libc6"]["version"] = old
+        packages["libc-bin"]["version"] = old
+    elif case == "libc-bin-old":
+        packages["libc-bin"]["version"] = old
+    elif apt_attempts:
+        packages["libc6"]["version"] = old
+
+    if case == "combined":
+        packages["libzstd1"]["version"] = zstd_old
+        for name in ("libssl3t64", "openssl"):
+            packages[name] = {"status": "install ok installed", "version": ssl_old}
+            candidates[name] = ssl_floor
+    elif case == "newer":
+        for name in ("libc6", "libc-bin"):
+            packages[name]["version"] = newer
+    elif case == "newer-candidate":
+        candidates["libc6"] = newer
+    elif case.startswith("missing-"):
+        del packages[case.removeprefix("missing-")]
+    elif case == "duplicate":
+        data["duplicate"] = "libc6"
+    elif case == "bad-status":
+        packages["libc-bin"]["status"] = "install ok half-configured"
+    elif case == "malformed":
+        data["malformed"] = "libc6"
+    elif case == "invalid-version":
+        packages["libc6"]["version"] = data["invalid_version"] = "missing-leading-digit"
+    elif case == "comparison-error":
+        packages["libc6"]["version"] = "2.41-12+unranked"
+    elif case == "update-failure":
+        data["update_failure"] = True
+    elif case == "install-failure":
+        data["install_failure"] = True
+    elif case == "below-floor-after":
+        candidates["libc6"] = old
+    elif case == "removed-after":
+        data["remove_after"] = "libc-bin"
+    elif case == "downgraded-after":
+        packages["libc-bin"]["version"] = newer
+        data["force_versions"] = {"libc-bin": floor}
+
+    result, final, work = _run_security_base(tmp_path, data)
+    assert result.returncode == exit_code, (result.stdout, result.stderr)
+    assert final.get("selected", []) == selected
+    apt = [call for call in final["calls"] if call[0] == "apt-get"]
+    assert len(apt) == apt_attempts
+    if apt:
+        assert (work / "agentforge-security.list").read_text().strip() == (
+            "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] "
+            f"https://security.debian.org/debian-security {release}-security main"
+        )
+    if selected:
+        assert apt[1][-len(selected) :] == selected
+    if exit_code:
+        assert not any(call[0] == "rm" for call in final["calls"])
+        if case.endswith("-after"):
+            assert final["queries"] == 2
+        if case == "unknown-release":
+            assert final["calls"] == []
+        if case == "comparison-error":
+            assert ["dpkg", "--compare-versions", "2.41-12+unranked", "ge", floor] in final["calls"]
+    else:
+        assert final["queries"] == 2
+        for name, row in packages.items():
+            version = candidates[name] if name in selected else row["version"]
+            assert final["packages"][name]["version"] == version
+            assert f"security package verified: {release} {name} {version}\n" in result.stdout
 
 
 def test_migration_success_is_required_for_every_business_role(compose):
