@@ -1177,10 +1177,16 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     needs: [lint, test]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.base_ref == 'main')
+    permissions:
+      contents: read
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -1191,9 +1197,82 @@ jobs:
           context: ./backend
           push: false
           load: true
+          pull: true
           tags: agentforge:latest
+          no-cache-filters: security_base
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max' || '' }}
+
+      - name: Build Bookworm security base
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          target: security_base
+          build-args: PYTHON_IMAGE=python:3.12-slim-bookworm
+          push: false
+          load: true
+          pull: true
+          no-cache-filters: security_base
+          tags: agentforge:bookworm-security-base
+
+      - name: Verify Debian security packages and Python in both images
+        shell: bash
+        run: |
+          verify_image() {
+            docker run --rm --pull never --network none --no-healthcheck --entrypoint /bin/sh -i \
+              "$1" -se -- "$2" <<'SH'
+          . /etc/os-release
+          test "$ID" = debian
+          case "$VERSION_CODENAME" in
+            bookworm)
+              glibc_floor='2.36-9+deb12u15'
+              zstd_floor='1.5.4+dfsg2-5+deb12u1'
+              ;;
+            trixie)
+              glibc_floor='2.41-12+deb13u6'
+              zstd_floor='1.5.7+dfsg-1+deb13u1'
+              ;;
+            *) exit 1 ;;
+          esac
+          case "$1" in
+            runtime)
+              test "$(id -u)" -ne 0
+              test "$(id -un)" = appuser
+              ;;
+            bookworm) test "$VERSION_CODENAME" = bookworm ;;
+            *) exit 1 ;;
+          esac
+
+          inventory="$(dpkg-query -W -f='${Package}|${Status}|${Version}\n')"
+          verify_package() {
+            version="$(printf '%s\n' "$inventory" | awk -F '|' -v name="$1" -v optional="$3" '
+              $1 == name { count++; state=$2; version=$3; fields=NF }
+              END {
+                if (count == 0 && optional == "yes") exit 0
+                if (count != 1 || fields != 3 || state != "install ok installed" || version == "") exit 1
+                print version
+              }')" || { echo "Invalid package inventory for $1" >&2; return 1; }
+            if [ -z "$version" ]; then
+              printf 'security package final absent: %s %s\n' "$VERSION_CODENAME" "$1"
+              return 0
+            fi
+            dpkg --validate-version "$version" && dpkg --compare-versions "$version" ge "$2" ||
+              { echo "Package $1 failed version floor $2" >&2; return 1; }
+            printf 'security package verified: %s %s %s\n' "$VERSION_CODENAME" "$1" "$version"
+          }
+          verify_package libc6 "$glibc_floor" no
+          verify_package libc-bin "$glibc_floor" no
+          verify_package libzstd1 "$zstd_floor" no
+          if [ "$VERSION_CODENAME" = trixie ]; then
+            for package in libssl3t64 openssl openssl-provider-legacy; do
+              verify_package "$package" '3.5.10-1~deb13u1' yes
+            done
+          fi
+          python -c 'import sys; assert sys.version_info[:2] == (3, 12); print(sys.version)'
+          SH
+          }
+          verify_image agentforge:latest runtime
+          verify_image agentforge:bookworm-security-base bookworm
 
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@v0.36.0
@@ -1202,6 +1281,80 @@ jobs:
           format: table
           exit-code: 0
           severity: CRITICAL,HIGH
+
+      - name: Gate CVE-2026-136270 with an unfiltered Trivy JSON scan
+        shell: bash
+        run: |
+          scan_dir="$(mktemp -d "$RUNNER_TEMP/agentforge-trivy.XXXXXX")"
+          image=agentforge:latest
+          image_id="$(docker image inspect --format '{{.Id}}' "$image")"
+          cd "$scan_dir"
+          env -i PATH="$PATH" HOME="$HOME" trivy image --cache-dir cache \
+            --image-src docker --scanners vuln --list-all-pkgs --ignorefile /dev/null \
+            --format json --output report.json "$image"
+          python3 - report.json "$image" "$image_id" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          def nonempty(value):
+              return isinstance(value, str) and bool(value.strip())
+
+          path, image, image_id = sys.argv[1:]
+          report = json.loads(Path(path).read_text(encoding="utf-8"))
+          if not isinstance(report, dict) or report.get("SchemaVersion") != 2:
+              raise SystemExit("Invalid Trivy report schema")
+          metadata = report.get("Metadata")
+          if (
+              report.get("ArtifactName") != image
+              or report.get("ArtifactType") != "container_image"
+              or not isinstance(metadata, dict)
+              or not image_id.startswith("sha256:")
+              or metadata.get("ImageID") != image_id
+          ):
+              raise SystemExit("Trivy did not scan the built runtime image")
+          os = metadata.get("OS")
+          if (
+              not isinstance(os, dict)
+              or os.get("Family") != "debian"
+              or not nonempty(os.get("Name"))
+              or os.get("EOSL", False) is not False
+          ):
+              raise SystemExit("Trivy did not identify a supported Debian OS")
+          results = report.get("Results")
+          if not isinstance(results, list) or not results or not all(
+              isinstance(result, dict)
+              and nonempty(result.get("Target"))
+              and nonempty(result.get("Class"))
+              for result in results
+          ):
+              raise SystemExit("Missing or invalid Trivy results")
+          debian = [result for result in results if result["Class"] == "os-pkgs"]
+          if len(debian) != 1 or debian[0].get("Type") != "debian":
+              raise SystemExit("Missing Debian OS package scan")
+          packages = debian[0].get("Packages")
+          if not isinstance(packages, list) or not all(
+              isinstance(pkg, dict) and nonempty(pkg.get("Name")) and nonempty(pkg.get("Version"))
+              for pkg in packages
+          ):
+              raise SystemExit("Invalid Debian package inventory")
+          for name in ("libc6", "libc-bin"):
+              if sum(pkg["Name"] == name for pkg in packages) != 1:
+                  raise SystemExit(f"Missing or ambiguous Trivy package: {name}")
+
+          target = "CVE-2026-136270"
+          for result in results:
+              # Trivy omits Vulnerabilities when the list is empty.
+              findings = result.get("Vulnerabilities", [])
+              if not isinstance(findings, list) or not all(
+                  isinstance(finding, dict) and nonempty(finding.get("VulnerabilityID"))
+                  for finding in findings
+              ):
+                  raise SystemExit("Invalid Trivy vulnerability list")
+              if any(finding["VulnerabilityID"] == target for finding in findings):
+                  raise SystemExit(f"{target} remains in the runtime image scan")
+          print(f"Trivy verified the Debian package scan and did not report {target}")
+          PY
 
   v013-atomic6-auth-session-postgres-e2e:
     runs-on: ubuntu-latest
