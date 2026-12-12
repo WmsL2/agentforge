@@ -1561,7 +1561,7 @@ jobs:
           uv run --directory backend --no-sync alembic upgrade head
           uv run --directory backend --no-sync python ../scripts/v014/atomic2/provision_demo_database.py verify-migrated
 
-      - name: Run normal unit tests and the dedicated PostgreSQL lifecycle
+      - name: Run normal unit tests and dedicated Atomic 2 and Atomic 3 acceptance
         shell: bash
         run: |
           reports="$(mktemp -d "$RUNNER_TEMP/agentforge-v014-atomic2.XXXXXX")"
@@ -1602,9 +1602,15 @@ jobs:
               or cases[0].get("classname", "").split(".")[-1] != "test_demo_business_postgres"
           ):
               raise SystemExit("The expected PostgreSQL lifecycle case did not execute")
+          if label == "atomic3" and (
+              cases[0].get("name") != "test_dedicated_demo_business_tools"
+              or cases[0].get("classname", "").split(".")[-1] != "test_demo_business_tools_postgres"
+          ):
+              raise SystemExit("The expected Atomic 3 business tools case did not execute")
           PY
             return "$status"
           }
 
-          run_suite unit 108 tests/demo_business -q
+          run_suite unit 343 tests/demo_business -q
           run_suite postgres 1 tests/integration/demo_business/test_demo_business_postgres.py -v --tb=short
+          run_suite atomic3 1 tests/integration/demo_business/test_demo_business_tools_postgres.py -v --tb=short
