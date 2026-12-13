@@ -67,6 +67,13 @@ dev = [
 [project.scripts]
 agentforge = "cli.commands:main"
 
+[tool.uv]
+# Keep both SDKs on their upstream migration from orjson to meteorjson.
+constraint-dependencies = [
+    "langgraph-sdk>=0.4.16",
+    "langsmith>=0.16.12",
+]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
