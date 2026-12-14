@@ -10,6 +10,62 @@ MAX_BODY = 256 * 1024
 DIMENSIONS = 1536
 
 
+def _refund_message(model: str, messages: list, names: list) -> tuple[str, dict]:
+    stage = model.removeprefix("demo-refund-")
+    context = json.loads(next(item["content"] for item in messages if item["role"] == "user"))
+    results = [item for item in messages if item["role"] == "tool"]
+    if stage == "intent" and names == [
+        "demo_business__get_order",
+        "demo_business__get_payment_records",
+    ]:
+        if not results:
+            return "refund_tool_calls", _refund_calls(
+                names, {"order_id": context["start"]["order_id"]}
+            )
+        if sorted(item.get("tool_call_id", "") for item in results) == [
+            "call_refund_0",
+            "call_refund_1",
+        ]:
+            return "refund_tool_answers", {
+                "role": "assistant",
+                "content": "Order and payments read.",
+            }
+    if stage == "decision" and not names and not results:
+        payments = context["intent"]["demo_business__get_payment_records"]["payments"]
+        payment_id = payments[0]["payment_id"] if len(payments) == 1 else None
+        return "refund_decision", {
+            "role": "assistant",
+            "content": json.dumps({"payment_id": payment_id}),
+        }
+    if stage == "refund" and names == ["simulate_refund"]:
+        if not results:
+            return "refund_tool_calls", _refund_calls(
+                names, {"refund_request_id": context["decision"]["refund_request_id"]}
+            )
+        if len(results) == 1 and results[0].get("tool_call_id") == "call_refund_0":
+            outcome = json.loads(results[0]["content"])
+            if outcome["status"] == "DENIED":
+                return "refund_tool_answers", {"role": "assistant", "content": "Refund denied."}
+    if stage == "final" and not names and not results and context["refund"]["status"] == "DENIED":
+        return "refund_final", {"role": "assistant", "content": "Refund denied."}
+    raise ValueError("Invalid synthetic refund exchange")
+
+
+def _refund_calls(names: list, arguments: dict) -> dict:
+    return {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": f"call_refund_{index}",
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)},
+            }
+            for index, name in enumerate(names)
+        ],
+    }
+
+
 def respond(path: str, payload: object) -> tuple[str, dict]:
     if not isinstance(payload, dict) or not isinstance(model := payload.get("model"), str):
         raise ValueError("Invalid request")
@@ -51,6 +107,25 @@ def respond(path: str, payload: object) -> tuple[str, dict]:
         raise ValueError("Invalid chat request")
 
     names = [tool["function"].get("name") for tool in tools]
+    if model.startswith("demo-refund-"):
+        try:
+            kind, message = _refund_message(model, messages, names)
+        except (KeyError, IndexError, TypeError, StopIteration) as error:
+            raise ValueError("Invalid synthetic refund exchange") from error
+        return kind, {
+            "id": "chatcmpl-v014-refund",
+            "object": "chat.completion",
+            "created": 1,
+            "model": model,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": message,
+                    "finish_reason": "tool_calls" if "tool_calls" in message else "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
     searched = any(item["role"] == "tool" for item in messages)
     if searched and not any(
         item["role"] == "tool" and "grass carp" in json.dumps(item.get("content")).lower()

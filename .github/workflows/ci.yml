@@ -1561,7 +1561,7 @@ jobs:
           uv run --directory backend --no-sync alembic upgrade head
           uv run --directory backend --no-sync python ../scripts/v014/atomic2/provision_demo_database.py verify-migrated
 
-      - name: Run normal unit tests and dedicated Atomic 2 and Atomic 3 acceptance
+      - name: Run normal unit tests and dedicated Atomic 2 through Atomic 4 acceptance
         shell: bash
         run: |
           reports="$(mktemp -d "$RUNNER_TEMP/agentforge-v014-atomic2.XXXXXX")"
@@ -1607,10 +1607,21 @@ jobs:
               or cases[0].get("classname", "").split(".")[-1] != "test_demo_business_tools_postgres"
           ):
               raise SystemExit("The expected Atomic 3 business tools case did not execute")
+          if label == "atomic4" and (
+              cases[0].get("name") != "test_dedicated_refund_workflow_postgres"
+              or cases[0].get("classname", "").split(".")[-1] != "test_refund_workflow_postgres"
+          ):
+              raise SystemExit("The expected Atomic 4 refund workflow case did not execute")
           PY
             return "$status"
           }
 
-          run_suite unit 343 tests/demo_business -q
+          run_suite unit 343 tests/demo_business -q \
+            --ignore=tests/demo_business/test_refund_preparation.py \
+            --ignore=tests/demo_business/test_refund_workflow.py
           run_suite postgres 1 tests/integration/demo_business/test_demo_business_postgres.py -v --tb=short
           run_suite atomic3 1 tests/integration/demo_business/test_demo_business_tools_postgres.py -v --tb=short
+          run_suite atomic4_unit 27 tests/demo_business/test_refund_preparation.py \
+            tests/demo_business/test_refund_workflow.py -q
+          export AGENTFORGE_RUN_V014_REFUND_WORKFLOW=1
+          run_suite atomic4 1 tests/integration/demo_business/test_refund_workflow_postgres.py -v --tb=short
