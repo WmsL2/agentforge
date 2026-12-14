@@ -3,7 +3,6 @@
 import asyncio
 import json
 import os
-import re
 from collections import Counter
 from contextlib import asynccontextmanager, contextmanager
 from datetime import timedelta
@@ -28,6 +27,7 @@ from app.demo_business import refund_preparation, workflow_composition
 from app.demo_business.domain import DEMO_WORKSPACE_ID, demo_fixture_id
 from app.demo_business.environment import _demo_engine, open_demo_session
 from app.demo_business.models import DemoPayment, DemoRefundLedger, DemoRefundRequest
+from app.demo_business.query_service import BusinessErrorCode
 from app.demo_business.refund_authorization import RefundPayload, definition_snapshot_digest
 from app.demo_business.refund_policy import REQUEST_TTL
 from app.demo_business.workflow_composition import (
@@ -66,6 +66,37 @@ APPROVER = demo_fixture_id("admin")
 OPT_IN = "AGENTFORGE_RUN_V014_REFUND_WORKFLOW"
 EMBEDDING_MODEL = "text-embedding-3-small"
 PAYMENT = demo_fixture_id("payment:DEMO-003:0")
+_NODES = ("start", "intent", "knowledge", "decision", "approval", "refund", "final", "end")
+_STATUSES = (
+    "pending",
+    "running",
+    "paused",
+    "interrupted",
+    "completed",
+    "failed",
+    "cancelled",
+    "not_claimed",
+    "lease_lost",
+)
+_SAFE_CODES = (
+    *(code.value for code in BusinessErrorCode),
+    "node_execution_failed",
+    "langgraph_execution_failed",
+    "KNOWLEDGE_RETRIEVAL_DATABASE_ERROR",
+    "KNOWLEDGE_INDEX_MODEL_INCOMPATIBLE",
+    "INVALID_EXECUTION",
+    "INVALID_PROPOSAL",
+    "PAYMENT_SELECTION_REQUIRED",
+    "POLICY_REJECTED",
+    "REQUEST_CONFLICT",
+)
+_PROVIDER_COUNTERS = (
+    "embeddings",
+    "refund_tool_calls",
+    "refund_tool_answers",
+    "refund_decision",
+    "refund_final",
+)
 
 
 class _Dispatcher:
@@ -207,6 +238,78 @@ class _DecisionCheckpointFault(RuntimeError):
     """Interrupt the target workflow after the preparation transaction committed."""
 
 
+def _known(value, choices):
+    return value if value in choices else None
+
+
+def _error_code(error):
+    return _known(error.get("code"), _SAFE_CODES) if isinstance(error, dict) else None
+
+
+def _exception_chain(error):
+    # Keep type names and recognized codes only. Suppressed causes may explain a fixed node error.
+    chain = []
+    for _ in range(6):
+        if error is None:
+            break
+        code = _known(getattr(error, "code", None), _SAFE_CODES)
+        if type(error) is RuntimeError and error.args == (
+            "Cannot send a request, as the client has been closed.",
+        ):
+            code = "PROVIDER_HTTP_CLIENT_CLOSED"
+        chain.append(
+            {
+                "type": type(error).__name__,
+                "code": code,
+            }
+        )
+        error = error.__cause__ or error.__context__
+    return chain
+
+
+async def _persisted_fault_diagnostics(settings, run_id):
+    async with open_demo_session(settings) as db:
+        run = await db.get(WorkflowRun, run_id)
+        checkpoint = await get_latest_workflow_checkpoint(db, run_id)
+        steps = (
+            await db.scalars(
+                select(WorkflowRunStep)
+                .where(WorkflowRunStep.run_id == run_id)
+                .order_by(WorkflowRunStep.sequence)
+            )
+        ).all()
+        failures = (
+            await db.scalars(
+                select(WorkflowTraceEvent).where(
+                    WorkflowTraceEvent.run_id == run_id, WorkflowTraceEvent.kind == "tool_failed"
+                )
+            )
+        ).all()
+        run_error = run.error if run and isinstance(run.error, dict) else {}
+        return {
+            "run_status": _known(run.status, _STATUSES) if run else None,
+            "failed_node": _known(run_error.get("node_id"), _NODES),
+            "run_error_code": _error_code(run_error),
+            "completed_nodes": [node for node in checkpoint.completed_node_ids if node in _NODES]
+            if checkpoint
+            else [],
+            "pending_node": _known(checkpoint.pending_node_id, _NODES) if checkpoint else None,
+            "steps": [
+                {
+                    "node": _known(step.node_id, _NODES),
+                    "status": _known(step.status, _STATUSES),
+                    "error_code": _error_code(step.error),
+                    "tool_error_codes": [
+                        _error_code(event.payload.get("error"))
+                        for event in failures
+                        if event.step_id == step.id
+                    ],
+                }
+                for step in steps
+            ],
+        }
+
+
 async def _recover_preparation(settings, job, execute, counts, ledger_ids, monkeypatch):
     original_prepare = refund_preparation.prepare_refund_request
     original_persist = FencedDurableWorkflowExecutionPersistence.persist_node_completion
@@ -214,6 +317,30 @@ async def _recover_preparation(settings, job, execute, counts, ledger_ids, monke
     results = []
     observations = []
     faults = []
+    node_errors = []
+    preparation_attempts = preparation_results = 0
+    before_fault = counts.copy()
+    original_node = workflow_composition._SafeExecutor.execute
+
+    async def observe_node(self, node, context):
+        try:
+            return await original_node(self, node, context)
+        except Exception as error:
+            if context.run_id == job.run_id:
+                node_errors.append(
+                    {
+                        "node": _known(node.id, _NODES),
+                        "exceptions": _exception_chain(error),
+                    }
+                )
+            raise
+
+    async def count_preparation(*args):
+        nonlocal preparation_attempts, preparation_results
+        preparation_attempts += 1
+        result = await original_prepare(*args)
+        preparation_results += 1
+        return result
 
     async def observe_preparation(environ, binding, lease, step_id, order_reference, payment_id):
         assert lease.run_id == job.run_id
@@ -236,15 +363,15 @@ async def _recover_preparation(settings, job, execute, counts, ledger_ids, monke
             with monkeypatch.context() as race:
                 race.setattr(refund_preparation, "open_demo_session", observe_transaction)
                 async with asyncio.TaskGroup() as tasks:
-                    first = tasks.create_task(original_prepare(*args))
-                    second = tasks.create_task(original_prepare(*args))
+                    first = tasks.create_task(count_preparation(*args))
+                    second = tasks.create_task(count_preparation(*args))
             result = first.result()
             assert result == second.result() and result["status"] == "PREPARED"
             assert len(observations) == 2 and observations[0][0] != observations[1][0]
             assert observations[0][1] == observations[1][1]
             assert str(observations[0][1][0]) == result["refund_request_id"]
         else:
-            result = await original_prepare(*args)
+            result = await count_preparation(*args)
         results.append(result)
         return result
 
@@ -271,8 +398,39 @@ async def _recover_preparation(settings, job, execute, counts, ledger_ids, monke
             fault.setattr(
                 FencedDurableWorkflowExecutionPersistence, "persist_node_completion", fail_once
             )
-            with pytest.raises(RuntimeError, match=rf"^{re.escape(NODE_FAILURE)}$"):
-                await execute(job)
+            fault.setattr(workflow_composition._SafeExecutor, "execute", observe_node)
+            returned = None
+            execution_error = None
+            observed_fault = False
+            try:
+                returned = await execute(job)
+            except RuntimeError as error:
+                observed_fault = str(error) == NODE_FAILURE and faults == [job.run_id]
+                if not observed_fault:
+                    execution_error = _exception_chain(error)
+            if not observed_fault:
+                diagnostics = {
+                    "execution_result_status": (
+                        _known(returned.status.value, _STATUSES) if returned is not None else None
+                    ),
+                    "execution_error": execution_error,
+                    "provider_success_counts": {
+                        key: counts[key] - before_fault[key] for key in _PROVIDER_COUNTERS
+                    },
+                    "decision_calls": len(attempts),
+                    "preparation_attempts": preparation_attempts,
+                    "preparation_results": preparation_results,
+                    "fault_hits": len(faults),
+                    "node_errors": node_errors,
+                }
+                try:
+                    diagnostics.update(await _persisted_fault_diagnostics(settings, job.run_id))
+                except Exception as error:
+                    diagnostics["diagnostic_read_error"] = _exception_chain(error)
+                pytest.fail(
+                    f"Decision checkpoint fault was not observed: {json.dumps(diagnostics, sort_keys=True)}",
+                    pytrace=False,
+                )
         assert faults == [job.run_id]
         ((old_lease, old_step),) = attempts
 
