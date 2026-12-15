@@ -28,13 +28,18 @@ export function KnowledgeBaseDetail({
   revalidateRead,
   knowledgeBaseId,
   workspaceName,
-}: KnowledgeContentProps & { knowledgeBaseId: string; workspaceName: string }) {
+  isScopeOpen,
+}: KnowledgeContentProps & {
+  knowledgeBaseId: string;
+  workspaceName: string;
+  isScopeOpen: () => boolean;
+}) {
   const capture = useKnowledgeLease();
   const client = useQueryClient();
   const t = useTranslations("knowledgeManagement"),
     locale = useLocale(),
     router = useRouter();
-  const query = useKnowledgeBase(userId, workspaceId, knowledgeBaseId);
+  const query = useKnowledgeBase(userId, workspaceId, knowledgeBaseId, isScopeOpen);
   const writable =
     canWrite &&
     !query.isError &&
@@ -44,6 +49,19 @@ export function KnowledgeBaseDetail({
   useEffect(() => {
     if (!writable) setDialog(null);
   }, [writable]);
+  const checkBase = async () => {
+    if (!isScopeOpen()) return;
+    const valid = capture();
+    const result = await query.refetch();
+    if (
+      valid() &&
+      isScopeOpen() &&
+      result.error instanceof ApiError &&
+      result.error.status === 404
+    ) {
+      clearKnowledgeScope(client, qk.knowledge.base(userId, workspaceId, knowledgeBaseId));
+    }
+  };
   const back = `${localizeHref(pathname, ROUTES.KNOWLEDGE)}?workspace_id=${encodeURIComponent(workspaceId)}`;
   return (
     <section className="space-y-4">
@@ -61,7 +79,7 @@ export function KnowledgeBaseDetail({
             onClick: () => {
               const valid = capture();
               void revalidate().then((allowed) => {
-                if (allowed && valid()) void query.refetch();
+                if (allowed && valid() && isScopeOpen()) void query.refetch();
               });
             },
           }}
@@ -116,15 +134,7 @@ export function KnowledgeBaseDetail({
             knowledgeBaseId={knowledgeBaseId}
             revalidateRead={revalidateRead}
             revalidate={revalidate}
-            checkBase={async () => {
-              const valid = capture();
-              const result = await query.refetch();
-              if (valid() && result.error instanceof ApiError && result.error.status === 404)
-                clearKnowledgeScope(
-                  client,
-                  qk.knowledge.base(userId, workspaceId, knowledgeBaseId),
-                );
-            }}
+            checkBase={checkBase}
           />
           <KnowledgeDocumentManagement
             key={`${userId}/${workspaceId}/${knowledgeBaseId}`}
@@ -134,15 +144,7 @@ export function KnowledgeBaseDetail({
             canWrite={writable}
             revalidate={revalidate}
             revalidateWrite={revalidateWrite}
-            checkBase={async () => {
-              const valid = capture();
-              const result = await query.refetch();
-              if (valid() && result.error instanceof ApiError && result.error.status === 404)
-                clearKnowledgeScope(
-                  client,
-                  qk.knowledge.base(userId, workspaceId, knowledgeBaseId),
-                );
-            }}
+            checkBase={checkBase}
           />
         </>
       )}

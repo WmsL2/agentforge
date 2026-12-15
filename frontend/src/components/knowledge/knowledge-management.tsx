@@ -1,8 +1,8 @@
 "use client";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { PageHeader } from "@/components/dashboard/page-header";
 import {
   Card,
@@ -17,9 +17,11 @@ import {
 import { EmptyState, ErrorState, LoadingState } from "@/components/states";
 import { useWorkspaces, useWorkspaceMembers } from "@/hooks/use-workspaces";
 import { useAuthStore } from "@/stores/auth-store";
-import { authIdentity } from "@/lib/auth-identity";
+import { authIdentity, sameAuthIdentity } from "@/lib/auth-identity";
 import { ApiError } from "@/lib/api-client";
-import { clearKnowledgeScope } from "@/lib/knowledge/knowledge-lifecycle";
+import { knowledgeApi } from "@/lib/knowledge/knowledge-api";
+import { clearKnowledgeScope, onKnowledgeClear, within } from "@/lib/knowledge/knowledge-lifecycle";
+import { workspaceApi } from "@/lib/workflow/workspace-api";
 import { qk } from "@/lib/query-keys";
 import { ROUTES } from "@/lib/constants";
 import { localizeHref } from "@/lib/active-route";
@@ -29,6 +31,95 @@ import { KnowledgeBaseDetail } from "./knowledge-base-detail";
 import { knowledgeError, useKnowledgeLease } from "./knowledge-ui";
 
 const FRESH_ACCESS = { authorizationFresh: true } as const;
+
+// This lives above the workspace membership and detail loading boundaries.
+function useDetailScope(userId: string, workspaceId?: string, baseId?: string) {
+  const [, redraw] = useReducer((value: number) => value + 1, 0);
+  const revisions = useRef(new Map<string, { prefix: QueryKey; version: number }>());
+  const restored = useRef(new Map<string, number>());
+  const clock = useRef(0);
+  const active = useRef<string | undefined>(undefined);
+  const recovery = useRef<{ controller: AbortController; key: QueryKey } | null>(null);
+  const key = workspaceId && baseId ? qk.knowledge.base(userId, workspaceId, baseId) : undefined;
+  const scopeId = key && JSON.stringify(key);
+  const identity = authIdentity();
+
+  useLayoutEffect(() => {
+    active.current = scopeId;
+    return () => {
+      active.current = undefined;
+      recovery.current?.controller.abort();
+      recovery.current = null;
+    };
+  }, [scopeId]);
+  useLayoutEffect(
+    () =>
+      onKnowledgeClear((prefix) => {
+        const user = qk.knowledge.user(userId);
+        const detailPrefix = prefix.length === 3 || (prefix.length === 5 && prefix[3] === "base");
+        if (!within(user, prefix) && !(detailPrefix && within(prefix, user))) return;
+        revisions.current.set(JSON.stringify(prefix), { prefix, version: ++clock.current });
+        if (recovery.current && within(recovery.current.key, prefix)) {
+          recovery.current.controller.abort();
+          recovery.current = null;
+        }
+        redraw();
+      }),
+    [userId],
+  );
+
+  function revision(scope: QueryKey) {
+    let latest = 0;
+    for (const entry of revisions.current.values()) {
+      if (within(scope, entry.prefix)) latest = Math.max(latest, entry.version);
+    }
+    return latest;
+  }
+
+  const version = key ? revision(key) : 0;
+  const cleared = Boolean(scopeId && version > (restored.current.get(scopeId) ?? 0));
+  const current = () =>
+    active.current === scopeId && sameAuthIdentity(identity) && (!key || revision(key) === version);
+  const isOpen = () => !cleared && current();
+
+  const reopen = async () => {
+    if (!cleared || !key || !scopeId || !workspaceId || !baseId || !current() || recovery.current)
+      return;
+    const controller = new AbortController();
+    recovery.current = { controller, key };
+    const valid = () => current() && !controller.signal.aborted;
+    try {
+      const members = await workspaceApi.listMembers(workspaceId, {
+        cache: "no-store",
+        signal: controller.signal,
+        identityGuard: valid,
+      });
+      if (
+        !valid() ||
+        !members.some(
+          (member) =>
+            member.workspace_id === workspaceId &&
+            member.user_id === userId &&
+            ["owner", "admin", "member"].includes(member.role),
+        )
+      )
+        return;
+      const base = await knowledgeApi.getKnowledgeBase(workspaceId, baseId, {
+        userId,
+        signal: controller.signal,
+      });
+      if (!valid() || base.id !== baseId || base.workspace_id !== workspaceId) return;
+      restored.current.set(scopeId, version);
+      redraw();
+    } catch {
+      // Leave the cleared scope closed so it can only be retried explicitly.
+    } finally {
+      if (recovery.current?.controller === controller) recovery.current = null;
+    }
+  };
+  return { cleared, isOpen, reopen };
+}
+
 export function KnowledgeManagement({
   userId,
   knowledgeBaseId,
@@ -36,12 +127,14 @@ export function KnowledgeManagement({
   userId: string;
   knowledgeBaseId?: string;
 }) {
-  useAuthStore((state) => state.user);
-  const identity = authIdentity();
-  if (identity.userId !== userId) return null;
+  const session = useAuthStore(() => {
+    const identity = authIdentity();
+    return identity.userId === userId ? `${identity.generation}/${identity.transitionEpoch}` : null;
+  });
+  if (session === null) return null;
   return (
     <KnowledgeSession
-      key={`${userId}/${identity.generation}/${identity.transitionEpoch}`}
+      key={`${userId}/${session}`}
       userId={userId}
       knowledgeBaseId={knowledgeBaseId}
     />
@@ -68,6 +161,7 @@ function KnowledgeSession({
   const selected =
     workspaces.find((workspace) => workspace.id === requested) ??
     (knowledgeBaseId ? undefined : workspaces[0]);
+  const detail = useDetailScope(userId, selected?.id, knowledgeBaseId);
   const listHref = localizeHref(pathname, ROUTES.KNOWLEDGE);
   useEffect(() => {
     if (knowledgeBaseId || !query.isSuccess || query.isFetching || !query.isFetchedAfterMount)
@@ -164,16 +258,24 @@ function KnowledgeSession({
               </FormField>
             </CardContent>
           </Card>
-          {selected && (
-            <KnowledgeWorkspace
-              key={`${selected.id}/${knowledgeBaseId ?? "list"}`}
-              userId={userId}
-              workspace={selected}
-              knowledgeBaseId={knowledgeBaseId}
-              pathname={pathname}
-              onAccessLost={accessLost}
-            />
-          )}
+          {selected &&
+            (detail.cleared ? (
+              <ErrorState
+                title={t("playground.scopeUnavailable")}
+                description={t("scopeError")}
+                cta={{ label: t("retry"), onClick: () => void detail.reopen() }}
+              />
+            ) : (
+              <KnowledgeWorkspace
+                key={`${selected.id}/${knowledgeBaseId ?? "list"}`}
+                userId={userId}
+                workspace={selected}
+                knowledgeBaseId={knowledgeBaseId}
+                pathname={pathname}
+                onAccessLost={accessLost}
+                isScopeOpen={detail.isOpen}
+              />
+            ))}
         </>
       )}
     </div>
@@ -185,12 +287,14 @@ function KnowledgeWorkspace({
   knowledgeBaseId,
   pathname,
   onAccessLost,
+  isScopeOpen,
 }: {
   userId: string;
   workspace: WorkspaceRead;
   knowledgeBaseId?: string;
   pathname: string;
   onAccessLost: (id: string) => void;
+  isScopeOpen: () => boolean;
 }) {
   const t = useTranslations("knowledgeManagement");
   const members = useWorkspaceMembers(userId, workspace.id, FRESH_ACCESS);
@@ -231,6 +335,7 @@ function KnowledgeWorkspace({
     pathname,
     canWrite,
     revalidateRead: () => {
+      if (!isScopeOpen()) return Promise.resolve(false);
       if (readFlight.current) return readFlight.current;
       if (writeCheck.current) return Promise.resolve(false);
       const valid = capture();
@@ -241,6 +346,7 @@ function KnowledgeWorkspace({
           const result = await members.refetch();
           return (
             valid() &&
+            isScopeOpen() &&
             result.isSuccess &&
             result.data.some(
               (member) =>
@@ -258,7 +364,7 @@ function KnowledgeWorkspace({
       return promise;
     },
     revalidateWrite: async () => {
-      if (writeCheck.current) return false;
+      if (!isScopeOpen() || writeCheck.current) return false;
       const valid = capture();
       if (!valid()) return false;
       writeCheck.current = true;
@@ -266,6 +372,7 @@ function KnowledgeWorkspace({
         const result = await members.refetch();
         return (
           valid() &&
+          isScopeOpen() &&
           result.isSuccess &&
           result.data.some(
             (member) =>
@@ -279,8 +386,12 @@ function KnowledgeWorkspace({
       }
     },
     revalidate: async () => {
+      const valid = capture();
+      if (!isScopeOpen()) return false;
       const result = await members.refetch();
       return (
+        valid() &&
+        isScopeOpen() &&
         result.isSuccess &&
         result.data.some(
           (member) => member.user_id === userId && member.workspace_id === workspace.id,
@@ -293,6 +404,7 @@ function KnowledgeWorkspace({
       {...props}
       knowledgeBaseId={knowledgeBaseId}
       workspaceName={workspace.name}
+      isScopeOpen={isScopeOpen}
     />
   ) : (
     <KnowledgeBaseList {...props} />

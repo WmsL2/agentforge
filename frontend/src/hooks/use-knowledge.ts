@@ -36,14 +36,19 @@ export function useKnowledgeBases(
     },
   });
 }
-export function useKnowledgeBase(userId?: string, workspaceId?: string, knowledgeBaseId?: string) {
+export function useKnowledgeBase(
+  userId?: string,
+  workspaceId?: string,
+  knowledgeBaseId?: string,
+  isScopeOpen?: () => boolean,
+) {
   const identity = useIdentity(userId);
   return useQuery({
     ...readPolicy,
     queryKey: qk.knowledge.base(userId ?? "", workspaceId ?? "", knowledgeBaseId ?? ""),
     enabled: identity && Boolean(workspaceId && knowledgeBaseId),
     queryFn: ({ signal }) => {
-      if (!identity || !workspaceId || !knowledgeBaseId) aborted();
+      if (!identity || !workspaceId || !knowledgeBaseId || isScopeOpen?.() === false) aborted();
       return knowledgeApi.getKnowledgeBase(workspaceId!, knowledgeBaseId!, {
         signal,
         userId: userId,

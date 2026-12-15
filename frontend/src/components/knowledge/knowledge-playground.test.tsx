@@ -796,6 +796,124 @@ it("does not revive a cleared base after delayed permission success", async () =
   expect(calls()).toHaveLength(0);
   expect(screen.queryByLabelText("Query")).not.toBeInTheDocument();
 });
+it("keeps a cleared base closed through a delayed permission response and a parent rerender", async () => {
+  const view = await ready();
+  const permission = deferred<Response>();
+  const detail = deferred<Response>();
+  const detailRequests = () =>
+    fetchMock.mock.calls.filter(([url]) => new URL(url, "https://app.test").pathname === basePath);
+  const initial = detailRequests().length;
+  overrides.set("GET /api/workspaces/w1/members", () => permission.promise);
+  overrides.set(`GET ${basePath}`, () => detail.promise);
+  await search();
+  await screen.findByText("Verifying access and processing your request…");
+  await act(async () => clearKnowledgeScope(client, qk.knowledge.base("a", "w1", "kb1")));
+  expect(screen.queryByLabelText("Query")).not.toBeInTheDocument();
+  await act(async () => {
+    permission.resolve(Response.json([{ workspace_id: "w1", user_id: "a", role: "owner" }]));
+  });
+  await waitFor(() =>
+    expect(client.isFetching({ queryKey: qk.workspaces.members("a", "w1") })).toBe(0),
+  );
+  view.change();
+  await act(async () => {
+    detail.resolve(Response.json({ id: "kb1", workspace_id: "w1", name: "Revived base" }));
+  });
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  view.change();
+  expect.soft(detailRequests()).toHaveLength(initial);
+  expect(screen.queryByLabelText("Query")).not.toBeInTheDocument();
+  expect(calls()).toHaveLength(0);
+});
+for (const [level, prefix] of [
+  ["base", qk.knowledge.base("a", "w1", "kb1")],
+  ["workspace", qk.knowledge.workspace("a", "w1")],
+  ["user", qk.knowledge.user("a")],
+] as const) {
+  it(`blocks Ask after a matching ${level} clear and delayed permission success`, async () => {
+    const view = await ready();
+    const permission = deferred<Response>();
+    overrides.set("GET /api/workspaces/w1/members", () => permission.promise);
+    await ask();
+    await screen.findByText("Verifying access and processing your request…");
+    await act(async () => clearKnowledgeScope(client, prefix));
+    await act(async () => {
+      permission.resolve(Response.json([{ workspace_id: "w1", user_id: "a", role: "owner" }]));
+    });
+    view.change();
+    await screen.findByText(messages.knowledgeManagement.playground.scopeUnavailable);
+    expect(screen.queryByLabelText("Question")).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Ask knowledge" })).not.toBeInTheDocument();
+    expect(calls("ask")).toHaveLength(0);
+  });
+}
+it("keeps unrelated scopes available and retains a base clear when returning to it", async () => {
+  const view = await ready();
+  await act(async () => clearKnowledgeScope(client, qk.knowledge.document("a", "w1", "kb1", "d1")));
+  expect(queryInput()).toBeInTheDocument();
+  await act(async () => clearKnowledgeScope(client, qk.knowledge.base("a", "w1", "kb1")));
+  view.change("kb2");
+  await screen.findByRole("heading", { name: "kb2" });
+  expect(queryInput()).toBeInTheDocument();
+  route.search = "workspace_id=w2";
+  view.change("kb1");
+  await screen.findByLabelText("Query");
+  route.search = "workspace_id=w1";
+  view.change("kb1");
+  await screen.findByText(messages.knowledgeManagement.playground.scopeUnavailable);
+  expect(screen.queryByLabelText("Query")).not.toBeInTheDocument();
+});
+it("does not apply a cleared scope's delayed permission result after navigating", async () => {
+  const view = await ready();
+  const permission = deferred<Response>();
+  overrides.set("GET /api/workspaces/w1/members", () => permission.promise);
+  await search("old scope");
+  await screen.findByText("Verifying access and processing your request…");
+  await act(async () => clearKnowledgeScope(client, qk.knowledge.base("a", "w1", "kb1")));
+  route.search = "workspace_id=w2";
+  view.change("kb2");
+  await screen.findByLabelText("Query");
+  fill("new scope");
+  await act(async () => {
+    permission.resolve(Response.json([{ workspace_id: "w1", user_id: "a", role: "owner" }]));
+  });
+  expect(queryInput()).toHaveValue("new scope");
+  expect(calls()).toHaveLength(0);
+});
+it("requires fresh membership and matching detail before explicitly reopening a cleared base", async () => {
+  await ready();
+  await act(async () => clearKnowledgeScope(client, qk.knowledge.base("a", "w1", "kb1")));
+  const retry = () => userEvent.click(screen.getByRole("button", { name: "Retry" }));
+  const permission = deferred<Response>();
+  const detail = deferred<Response>();
+  const detailRequested = vi.fn(() => detail.promise);
+  overrides.set("GET /api/workspaces/w1/members", () => permission.promise);
+  overrides.set(`GET ${basePath}`, detailRequested);
+  await retry();
+  expect(detailRequested).not.toHaveBeenCalled();
+  await act(async () => permission.resolve(Response.json([])));
+  expect(detailRequested).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText("Query")).not.toBeInTheDocument();
+  overrides.delete("GET /api/workspaces/w1/members");
+  await retry();
+  await waitFor(() => expect(detailRequested).toHaveBeenCalledTimes(1));
+  expect(screen.queryByLabelText("Query")).not.toBeInTheDocument();
+  await act(async () => detail.resolve(Response.json({ id: "different", workspace_id: "w1" })));
+  expect(screen.queryByLabelText("Query")).not.toBeInTheDocument();
+  overrides.delete(`GET ${basePath}`);
+  await retry();
+  await screen.findByLabelText("Query");
+});
+it("starts a new detail scope after logout and login with the same user in one update", async () => {
+  await ready();
+  await act(async () => clearKnowledgeScope(client, qk.knowledge.user("a")));
+  expect(screen.queryByLabelText("Query")).not.toBeInTheDocument();
+  await act(async () => {
+    useAuthStore.getState().logout();
+    useAuthStore.getState().setUser(A);
+  });
+  await screen.findByLabelText("Query");
+});
 it("localizes unknown Ask response states without creating an answer", async () => {
   askResult = { ...answer(), status: "unexpected" as "answered" };
   await ready();
