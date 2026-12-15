@@ -126,3 +126,90 @@ Fixed embeddings demonstrate a repeatable retrieval path. Commercial model
 quality, real refund authorization, browser acceptance and production
 deployment remain outside this phase. Security review follows the separate
 risk decision and its existing 2026-12-15 deadline.
+
+## Hosted CI Acceptance — 2026-12-15
+
+### Reviewed candidate
+
+- HEAD `ca3254a1cc9623ca67a26f68f893dd651adb69ae`
+- Tree `b871ea3623d1a2f12ae5d675c62c6a061b76aac2`
+- CI #242 passed all 19 jobs. The earlier local results and **NOT RUN**
+  entries above record their original validation scope. [CI #242](https://github.com/WmsL2/agentforge/actions/runs/49458784354)
+
+### CI Failure Corrections
+
+These three hosted CI corrections follow the earlier **Acceptance Correction 01**,
+which added the concurrent preparation and checkpoint recovery proofs.
+
+| Correction | Commit | Change |
+| --- | --- | --- |
+| CI Failure Correction 01 | `c1ea0f0464653d7aedf81b0caf7eb04022e7b54f` | Added PostgreSQL failure diagnostics for node state, safe exception chains, Provider activity, preparation transaction counts, and fault-injection status. |
+| CI Failure Correction 02 | `b82fdad3de6ad0ee344398178d1cc17078dff8f0` | Gave each model from the PostgreSQL integration test factory its own `httpx.AsyncClient`, resolving Decision's reuse of an already closed client. |
+| CI Failure Correction 03 | `ca3254a1cc9623ca67a26f68f893dd651adb69ae` | Retained cleared knowledge scope state within the authentication session, preventing delayed permission results, cache recreation, or remounts from reopening it. Added eight regression tests. |
+
+### Hosted CI history
+
+| CI | Passed jobs | PostgreSQL | Frontend |
+| --- | ---: | --- | --- |
+| [#239](https://github.com/WmsL2/agentforge/actions/runs/49253920515) | 17/19 | FAIL | FAIL |
+| [#240](https://github.com/WmsL2/agentforge/actions/runs/49278279077) | 18/19 | FAIL | PASS |
+| [#241](https://github.com/WmsL2/agentforge/actions/runs/49450803954) | 18/19 | PASS | FAIL |
+| [#242](https://github.com/WmsL2/agentforge/actions/runs/49458784354) | 19/19 | PASS | PASS |
+
+### Real PostgreSQL acceptance
+
+| Test group | Tests passed |
+| --- | ---: |
+| Business Unit | 343 |
+| Atomic 2 PostgreSQL | 1 |
+| Atomic 3 PostgreSQL | 1 |
+| Atomic 4 Unit | 27 |
+| Atomic 4 PostgreSQL | 1 |
+| **Total** | **373** |
+
+The dedicated job recorded **0 failures, 0 errors, and 0 skipped**.
+[CI #242 dedicated PostgreSQL job](https://github.com/WmsL2/agentforge/actions/runs/49458784354/job/152250380365)
+
+The real Atomic 4 test exercised MCP order and payment queries, pgvector
+policy retrieval, deterministic policy evaluation, and immutable refund
+request preparation. Two independent PostgreSQL transactions concurrently
+reused the same request. A fault after preparation committed and before the
+Decision checkpoint was written exercised recovery under a newly issued lease.
+The request ID, payload digest, and expiry remained unchanged. Generic human
+approval resumed the workflow, and the native refund tool returned `DENIED`
+without business refund authorization. Payment state and the refund ledger
+remained intact. The D11 workflow path verified safe error propagation from a
+failed MCP call for a nonexistent synthetic order.
+
+### Frontend acceptance
+
+All **43/43 test files** and **1062/1062 tests** passed. The Knowledge
+Playground file passed **131/131**, including the preserved original failing
+test and eight new regression tests. Frontend lint and type checking passed.
+[CI #242 frontend job](https://github.com/WmsL2/agentforge/actions/runs/49458784354/job/152250380164)
+
+### Acceptance boundary
+
+Real refund approval authorization binding, the complete D01–D16 business
+flow, real funds operations, commercial model quality validation, Atomic 6
+business-specific browser acceptance, production deployment, and the formal
+v0.14 release remain outside this acceptance.
+
+Atomic 5 will implement the durable binding between the real approval
+record, the immutable refund request, and the workflow execution identity.
+It will verify the corresponding business authorization and idempotency.
+
+### Governance status
+
+| Gate | Status |
+| --- | --- |
+| Atomic 4 Functional Final Source Review | PASS |
+| Hosted CI #242 | PASS |
+| Maintainer Risk Decision | APPROVED under the [2026-12-15 risk decision](security-risk-decision-2026-12-15.md) |
+| Documentation Review | PENDING |
+| Merge Authorization | PENDING |
+| Main CI for the Atomic 4 candidate | NOT RUN |
+| Atomic 4 Closure | PENDING |
+
+CI #242 applies to `ca3254a1cc9623ca67a26f68f893dd651adb69ae` only. Any
+subsequent documentation commit will have a separate validation record.
