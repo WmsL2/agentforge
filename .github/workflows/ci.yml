@@ -1618,10 +1618,12 @@ jobs:
 
           run_suite unit 343 tests/demo_business -q \
             --ignore=tests/demo_business/test_refund_preparation.py \
-            --ignore=tests/demo_business/test_refund_workflow.py
+            --ignore=tests/demo_business/test_refund_workflow.py \
+            --ignore=tests/demo_business/test_refund_authorization_repository.py
           run_suite postgres 1 tests/integration/demo_business/test_demo_business_postgres.py -v --tb=short
           run_suite atomic3 1 tests/integration/demo_business/test_demo_business_tools_postgres.py -v --tb=short
           run_suite atomic4_unit 27 tests/demo_business/test_refund_preparation.py \
             tests/demo_business/test_refund_workflow.py -q
+          run_suite atomic5_s1 57 tests/demo_business/test_refund_authorization_repository.py -q
           export AGENTFORGE_RUN_V014_REFUND_WORKFLOW=1
           run_suite atomic4 1 tests/integration/demo_business/test_refund_workflow_postgres.py -v --tb=short

@@ -28,7 +28,7 @@ HOST = "127.0.0.1"
 PORT = 18804
 DATABASE = "agentforge_v014_demo_verify"
 ROLE = "agentforge_v014_demo"
-SCHEMA_VERSION = "agentforge-v014-demo:v1"
+SCHEMA_VERSION = "agentforge-v014-demo:v2"
 _VERIFIED_DEMO_SESSION = object()
 
 _EXPECTED_ENV = {

@@ -1,16 +1,24 @@
 import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy import Table
 
 from app.db.models import User, WorkflowRun, Workspace, WorkspaceMembership
 from app.db.models.workflow.approval.model import ApprovalRequest
 from app.demo_business import seed
 from app.demo_business.domain import DEMO_WORKSPACE_ID
 from app.demo_business.environment import DemoIsolationError
-from app.demo_business.models import DemoOrder, DemoPayment, DemoRefundLedger, DemoRefundRequest
+from app.demo_business.models import (
+    DemoOrder,
+    DemoPayment,
+    DemoRefundAuthorization,
+    DemoRefundLedger,
+    DemoRefundRequest,
+)
 
 
 def test_stable_fixture_inventory_and_inert_refund_history():
@@ -62,6 +70,7 @@ def test_stable_fixture_inventory_and_inert_refund_history():
     assert ledger["amount_minor"] == request["amount_minor"] == payment["captured_minor"] == 39900
     assert run["status"] == "completed" and run["input"] == {"synthetic_history": True}
     assert rows[ApprovalRequest.__table__] == []
+    assert rows[cast(Table, DemoRefundAuthorization.__table__)] == []
 
 
 def test_unknown_rows_rejected_before_initialization():
