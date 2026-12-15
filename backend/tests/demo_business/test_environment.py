@@ -198,6 +198,35 @@ def test_database_inventory_and_revision(monkeypatch, installed, missing, unexpe
             asyncio.run(environment.verify_database(connection, OWNERSHIP))
     else:
         assert asyncio.run(environment.verify_database(connection, OWNERSHIP)) is installed
+        if installed:
+            assert environment.SCHEMA_VERSION == "agentforge-v014-demo:v2"
+            for version, change, message in (
+                ("agentforge-v014-demo:v1", None, "schema version or owner"),
+                (
+                    environment.SCHEMA_VERSION,
+                    (DEMO_SCHEMA, "demo_refund_authorizations", "r"),
+                    "Unknown or partially initialized relation inventory",
+                ),
+            ):
+                probe = AsyncMock()
+                probe.scalar.return_value = environment.ROLE
+                probe.execute.side_effect = [
+                    _result(
+                        (
+                            environment.DATABASE,
+                            environment.ROLE,
+                            environment.ROLE,
+                            environment.ROLE,
+                            OWNERSHIP,
+                        )
+                    ),
+                    None,
+                    _result([("public", None), (DEMO_SCHEMA, version)]),
+                    _result([entry for entry in relations if entry != change]),
+                ]
+                with pytest.raises(environment.DemoIsolationError, match=message):
+                    asyncio.run(environment.verify_database(probe, OWNERSHIP))
+                probe.scalars.assert_not_awaited()
     inventory_query = " ".join(str(connection.execute.await_args_list[3].args[0]).split())
     assert inventory_query.startswith(
         "SELECT nspname, relname, CAST(relkind AS TEXT) AS relkind FROM "
@@ -210,7 +239,7 @@ import sys
 from unittest.mock import patch
 with patch("sqlalchemy.ext.asyncio.create_async_engine", side_effect=AssertionError("engine")):
     import app.demo_business
-    from app.demo_business import domain, environment, models, repository, seed
+    from app.demo_business import domain, environment, models, refund_authorization_repository, repository, seed
 assert "app.main" not in sys.modules
 assert "app.db.session" not in sys.modules
 assert "app.worker" not in sys.modules

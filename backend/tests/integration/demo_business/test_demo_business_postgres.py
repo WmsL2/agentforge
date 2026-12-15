@@ -2,18 +2,19 @@
 
 import asyncio
 import os
-from dataclasses import replace
+from dataclasses import asdict, fields, replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from typing import cast
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import Table, delete, func, insert, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 from sqlalchemy.schema import CreateSchema
 
-from app.db.models import User, WorkflowRun, Workspace, WorkspaceMembership
+from app.db.models import User, Workflow, WorkflowRun, Workspace, WorkspaceMembership
 from app.db.models.workflow.approval.model import ApprovalRequest
 from app.demo_business import seed
 from app.demo_business.domain import (
@@ -21,6 +22,7 @@ from app.demo_business.domain import (
     PaymentStatus,
     RefundPreparation,
     RefundRequestStatus,
+    demo_fixture_id,
 )
 from app.demo_business.environment import (
     OPT_IN,
@@ -35,8 +37,14 @@ from app.demo_business.models import (
     DemoBase,
     DemoOrder,
     DemoPayment,
+    DemoRefundAuthorization,
     DemoRefundLedger,
     DemoRefundRequest,
+)
+from app.demo_business.refund_authorization import RefundPayload, definition_snapshot_digest
+from app.demo_business.refund_authorization_repository import (
+    AuthorizationStorageError,
+    RefundAuthorizationRepository,
 )
 from app.demo_business.repository import DemoBusinessRepository
 from app.demo_business.seed import HISTORICAL_RUN_ID, initialize_demo
@@ -331,6 +339,378 @@ async def _verify_repository_commit(engine: AsyncEngine) -> None:
         assert await evidence.scalar(select(func.count()).select_from(DemoRefundRequest)) == 2
         assert await evidence.scalar(select(func.count()).select_from(ApprovalRequest)) == 0
         assert await evidence.scalar(select(func.count()).select_from(DemoRefundLedger)) == 1
+        assert await evidence.scalar(select(func.count()).select_from(DemoRefundAuthorization)) == 0
+
+
+async def _verify_authorization_catalog(connection: AsyncConnection) -> None:
+    inventory = (
+        await connection.scalars(
+            text(
+                "SELECT relname FROM pg_catalog.pg_class JOIN pg_catalog.pg_namespace "
+                "ON pg_namespace.oid = pg_class.relnamespace WHERE nspname = :schema AND relkind = 'r'"
+            ),
+            {"schema": DEMO_SCHEMA},
+        )
+    ).all()
+    assert set(inventory) == {
+        "demo_orders",
+        "demo_payments",
+        "demo_refund_requests",
+        "demo_refund_ledger",
+        "demo_refund_authorizations",
+    }
+    table = cast(Table, DemoRefundAuthorization.__table__).fullname
+    columns = (
+        await connection.execute(
+            text(
+                "SELECT attname, pg_catalog.format_type(atttypid, atttypmod), attnotnull "
+                "FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass(:table_name) "
+                "AND attnum > 0 AND NOT attisdropped"
+            ),
+            {"table_name": table},
+        )
+    ).all()
+    uuids = (
+        "refund_request_id",
+        "approval_id",
+        "decided_by",
+        "workspace_id",
+        "actor_user_id",
+        "run_id",
+        "workflow_id",
+        "customer_id",
+        "order_id",
+        "payment_id",
+    )
+    expected = {
+        **dict.fromkeys(uuids, "uuid"),
+        **dict.fromkeys(("bound_at", "decided_at", "expires_at"), "timestamp with time zone"),
+        **dict.fromkeys(
+            ("definition_digest", "payload_digest", "policy_version"), "character varying(64)"
+        ),
+        "decision": "character varying(16)",
+        "currency": "character varying(3)",
+        "workflow_revision": "integer",
+        "amount_minor": "bigint",
+    }
+    assert {name: type_ for name, type_, _ in columns} == expected
+    assert {name for name, _, not_null in columns if not not_null} == {"decided_at", "decided_by"}
+    definitions = (
+        await connection.execute(
+            text(
+                "SELECT conname, CAST(contype AS TEXT), pg_catalog.pg_get_constraintdef(oid) "
+                "FROM pg_catalog.pg_constraint WHERE conrelid = pg_catalog.to_regclass(:table_name)"
+            ),
+            {"table_name": table},
+        )
+    ).all()
+    constraints = {name: definition for name, _, definition in definitions}
+    assert constraints["demo_refund_authorizations_pkey"] == "PRIMARY KEY (refund_request_id)"
+    assert constraints["uq_demo_authorization_approval"] == "UNIQUE (approval_id)"
+    assert constraints["fk_demo_authorization_request"] == (
+        "FOREIGN KEY (workspace_id, payment_id, refund_request_id, run_id, amount_minor, currency) "
+        "REFERENCES agentforge_demo.demo_refund_requests(workspace_id, payment_id, id, run_id, amount_minor, currency)"
+    )
+    assert constraints["fk_demo_authorization_approval"] == (
+        "FOREIGN KEY (approval_id) REFERENCES approval_requests(id)"
+    )
+    assert constraints["fk_demo_authorization_decider"] == (
+        "FOREIGN KEY (decided_by) REFERENCES users(id)"
+    )
+    assert {name for name, kind, _ in definitions if kind == "c"} == {
+        f"ck_demo_authorization_{name}"
+        for name in (
+            "decision",
+            "decision_fields",
+            "money",
+            "revision",
+            "payload_digest",
+            "definition_digest",
+            "decision_time",
+            "approval_expiry",
+        )
+    }
+
+
+async def _probe_authorization_constraints(connection: AsyncConnection, original, probe, approver):
+    table = cast(Table, DemoRefundAuthorization.__table__)
+
+    # A valid raw row proves these data can be inserted before testing individual constraints.
+    async with connection.begin_nested() as positive:
+        await connection.execute(table.insert().values(probe))
+        await positive.rollback()
+
+    for field, value in (
+        ("refund_request_id", uuid4()),
+        ("workspace_id", uuid4()),
+        ("payment_id", uuid4()),
+        ("run_id", uuid4()),
+        ("amount_minor", probe["amount_minor"] + 1),
+    ):
+        await _assert_rejected(
+            connection,
+            table.insert().values(probe | {field: value}),
+            "23503",
+            constraint_name="fk_demo_authorization_request",
+        )
+    await _assert_rejected(
+        connection,
+        table.insert().values(probe | {"approval_id": uuid4()}),
+        "23503",
+        constraint_name="fk_demo_authorization_approval",
+    )
+    decision = {"decision": "approved", "decided_by": approver, "decided_at": probe["bound_at"]}
+    await _assert_rejected(
+        connection,
+        table.insert().values(probe | decision | {"decided_by": uuid4()}),
+        "23503",
+        constraint_name="fk_demo_authorization_decider",
+    )
+    await _assert_rejected(
+        connection,
+        table.insert().values(original | {"approval_id": probe["approval_id"]}),
+        "23505",
+        constraint_name="demo_refund_authorizations_pkey",
+    )
+    await _assert_rejected(
+        connection,
+        table.insert().values(probe | {"approval_id": original["approval_id"]}),
+        "23505",
+        constraint_name="uq_demo_authorization_approval",
+    )
+
+    for suffix, changes in (
+        ("decision", {"decision": "unknown"}),
+        ("decision_fields", {"decided_by": approver}),
+        ("decision_fields", {"decided_at": probe["bound_at"]}),
+        ("decision_fields", decision | {"decided_by": None}),
+        ("decision_fields", decision | {"decided_at": None}),
+        ("decision_fields", decision | {"decision": "rejected", "decided_by": None}),
+        ("decision_fields", decision | {"decision": "rejected", "decided_at": None}),
+        ("money", {"amount_minor": 0}),
+        ("money", {"currency": "USD"}),
+        ("revision", {"workflow_revision": 0}),
+        ("payload_digest", {"payload_digest": "a" * 63}),
+        ("payload_digest", {"payload_digest": "X" * 64}),
+        ("definition_digest", {"definition_digest": "a" * 63}),
+        ("definition_digest", {"definition_digest": "X" * 64}),
+        ("decision_time", decision | {"decided_at": probe["bound_at"] - timedelta(seconds=1)}),
+        ("approval_expiry", decision | {"decided_at": probe["expires_at"]}),
+        ("approval_expiry", decision | {"decided_at": probe["expires_at"] + timedelta(seconds=1)}),
+    ):
+        await _assert_rejected(
+            connection,
+            table.insert().values(probe | changes),
+            "23514",
+            constraint_name=f"ck_demo_authorization_{suffix}",
+        )
+
+
+async def _verify_authorization_storage(engine: AsyncEngine, ownership: str) -> None:
+    workspace = DEMO_WORKSPACE_ID
+    actor, approver = demo_fixture_id("member"), demo_fixture_id("admin")
+    workflow_id = uuid4()
+    run_ids, request_ids, approval_ids = ([uuid4() for _ in range(3)] for _ in range(3))
+    graph = {"nodes": [{"id": "approval", "kind": "approval"}], "edges": []}
+    payment_id = demo_fixture_id("payment:DEMO-003:0")
+    payloads = []
+    try:
+        async with open_demo_session() as db:
+            payment = await db.get(DemoPayment, payment_id)
+            assert payment is not None and payment.status == "CAPTURED"
+            now = await db.scalar(select(func.clock_timestamp()))
+            assert isinstance(now, datetime)
+            await db.execute(
+                insert(cast(Table, Workflow.__table__)).values(
+                    id=workflow_id,
+                    workspace_id=workspace,
+                    user_id=actor,
+                    name="Atomic 5 storage probe",
+                    definition=graph,
+                    revision=1,
+                )
+            )
+            for run_id, request_id, approval_id in zip(
+                run_ids, request_ids, approval_ids, strict=True
+            ):
+                await db.execute(
+                    insert(cast(Table, WorkflowRun.__table__)).values(
+                        id=run_id,
+                        workflow_id=workflow_id,
+                        actor_user_id=actor,
+                        workflow_revision=1,
+                        status="paused",
+                        input={},
+                        node_outputs={},
+                        definition_snapshot=graph,
+                    )
+                )
+                await db.execute(
+                    insert(cast(Table, ApprovalRequest.__table__)).values(
+                        id=approval_id,
+                        run_id=run_id,
+                        workflow_revision=1,
+                        node_id="approval",
+                        status="pending",
+                        prompt="Storage acceptance fixture only",
+                    )
+                )
+                payload = RefundPayload(
+                    workspace,
+                    actor,
+                    run_id,
+                    workflow_id,
+                    1,
+                    definition_snapshot_digest(graph),
+                    payment.customer_id,
+                    payment.order_id,
+                    payment.id,
+                    payment.captured_minor,
+                    payment.currency,
+                    "storage-probe-v1",
+                    now + timedelta(hours=1),
+                )
+                payloads.append(payload)
+                await db.execute(
+                    insert(cast(Table, DemoRefundRequest.__table__)).values(
+                        id=request_id,
+                        **asdict(payload),
+                        payload_digest=payload.digest(),
+                        status="PREPARED",
+                    )
+                )
+
+        async with open_demo_session() as db:
+            repo = RefundAuthorizationRepository(db)
+            with pytest.raises(AuthorizationStorageError, match="IDENTITY_MISMATCH"):
+                await repo.create_pending_binding(
+                    workspace, refund_request_id=request_ids[2], approval_id=approval_ids[1]
+                )
+            for request_id, approval_id in zip(request_ids[:2], approval_ids[:2], strict=True):
+                await repo.create_pending_binding(
+                    workspace, refund_request_id=request_id, approval_id=approval_id
+                )
+            for request_id, approval_id in (
+                (request_ids[0], approval_ids[2]),
+                (request_ids[2], approval_ids[0]),
+            ):
+                with pytest.raises(AuthorizationStorageError, match="DUPLICATE_BINDING"):
+                    await repo.create_pending_binding(
+                        workspace, refund_request_id=request_id, approval_id=approval_id
+                    )
+
+        async with open_demo_session() as db:
+            repo = RefundAuthorizationRepository(db)
+            before = []
+            for index, decision in enumerate(("approved", "rejected")):
+                request_id, approval_id = request_ids[index], approval_ids[index]
+                binding = await repo.lock_binding(
+                    workspace, refund_request_id=request_id, approval_id=approval_id
+                )
+                assert binding is not None
+                assert (
+                    binding.approval_id,
+                    binding.decision,
+                    binding.decided_by,
+                    binding.decided_at,
+                ) == (
+                    approval_id,
+                    "pending",
+                    None,
+                    None,
+                )
+                before.append(
+                    {
+                        column.name: getattr(binding, column.name)
+                        for column in binding.__table__.columns
+                    }
+                )
+                assert {
+                    field.name: getattr(binding, field.name) for field in fields(RefundPayload)
+                } == asdict(payloads[index])
+                assert binding.payload_digest == payloads[index].digest()
+                request = await db.get(DemoRefundRequest, request_id)
+                approval = await db.get(ApprovalRequest, approval_id)
+                assert request is not None and request.status == "PREPARED" and approval is not None
+                # Storage acceptance setup simulates the future caller's transitions only.
+                request.status = "PENDING_APPROVAL"
+                approval.status, approval.decided_by = decision, approver
+                approval.decided_at = await db.scalar(select(func.clock_timestamp()))
+                await repo.record_decision(
+                    workspace,
+                    refund_request_id=request_id,
+                    approval_id=approval_id,
+                    expected_payload_digest=payloads[index].digest(),
+                )
+                assert request.status == "PENDING_APPROVAL" and approval.status == decision
+                request.status = decision.upper()
+
+        async with open_demo_session() as db:
+            repo = RefundAuthorizationRepository(db)
+            original = await db.get(DemoRefundAuthorization, request_ids[0])
+            assert original is not None and original.decided_by == approver
+            for index, decision in enumerate(("approved", "rejected")):
+                record = await db.get(DemoRefundAuthorization, request_ids[index])
+                approval = await db.get(ApprovalRequest, approval_ids[index])
+                assert record is not None and approval is not None
+                after = {
+                    column.name: getattr(record, column.name) for column in record.__table__.columns
+                }
+                assert after == before[index] | {
+                    "decision": decision,
+                    "decided_by": approver,
+                    "decided_at": approval.decided_at,
+                }
+                evidence = await repo.load_approved_binding(
+                    workspace, run_id=run_ids[index], refund_request_id=request_ids[index]
+                )
+                if index == 0:
+                    assert evidence is not None and evidence.payload == payloads[0]
+                else:
+                    assert evidence is None
+            probe = {
+                **asdict(payloads[2]),
+                "refund_request_id": request_ids[2],
+                "approval_id": approval_ids[2],
+                "decision": "pending",
+                "bound_at": original.bound_at,
+                "payload_digest": payloads[2].digest(),
+            }
+            await _probe_authorization_constraints(
+                await db.connection(),
+                {
+                    column.name: getattr(original, column.name)
+                    for column in original.__table__.columns
+                },
+                probe,
+                approver,
+            )
+            assert await db.scalar(select(func.count()).select_from(DemoRefundLedger)) == 1
+            payment = await db.get(DemoPayment, payment_id)
+            assert payment is not None and payment.status == "CAPTURED"
+
+        with pytest.raises(RuntimeError, match="injected authorization rollback"):
+            async with open_demo_session() as db:
+                await RefundAuthorizationRepository(db).create_pending_binding(
+                    workspace, refund_request_id=request_ids[2], approval_id=approval_ids[2]
+                )
+                assert await db.get(DemoRefundAuthorization, request_ids[2]) is not None
+                raise RuntimeError("injected authorization rollback")
+        async with open_demo_session() as db:
+            assert await db.get(DemoRefundAuthorization, request_ids[2]) is None
+    finally:
+        async with open_demo_session() as db:
+            for model, column, ids in (
+                (DemoRefundAuthorization, DemoRefundAuthorization.refund_request_id, request_ids),
+                (ApprovalRequest, ApprovalRequest.id, approval_ids),
+                (DemoRefundRequest, DemoRefundRequest.id, request_ids),
+                (WorkflowRun, WorkflowRun.id, run_ids),
+                (Workflow, Workflow.id, [workflow_id]),
+            ):
+                await db.execute(delete(model).where(column.in_(ids)))
+    async with engine.begin() as connection:
+        assert await verify_database(connection, ownership)
+        await seed._verify_rows(connection, installed=True)
 
 
 async def _run_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -367,8 +747,25 @@ async def _run_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
         async with engine.connect() as connection, connection.begin() as transaction:
             await _require_empty_database(connection, ownership)
             await connection.execute(CreateSchema(DEMO_SCHEMA))
+            await connection.execute(
+                text(f"COMMENT ON SCHEMA {DEMO_SCHEMA} IS 'agentforge-v014-demo:v1'")
+            )
+            with pytest.raises(DemoIsolationError, match="schema version or owner"):
+                await seed._initialize_transaction(connection, ownership)
             await connection.execute(text(f"COMMENT ON SCHEMA {DEMO_SCHEMA} IS '{SCHEMA_VERSION}'"))
-            with pytest.raises(DemoIsolationError, match="partially initialized"):
+            await connection.run_sync(
+                lambda sync: DemoBase.metadata.create_all(
+                    sync,
+                    tables=[
+                        table
+                        for table in DemoBase.metadata.sorted_tables
+                        if table is not DemoRefundAuthorization.__table__
+                    ],
+                )
+            )
+            with pytest.raises(
+                DemoIsolationError, match=r"partially initialized.*demo_refund_authorizations"
+            ):
                 await seed._initialize_transaction(connection, ownership)
             await transaction.rollback()
 
@@ -410,6 +807,7 @@ async def _run_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
             (DemoOrder, 5),
             (DemoPayment, 7),
             (DemoRefundRequest, 1),
+            (DemoRefundAuthorization, 0),
             (DemoRefundLedger, 1),
             (ApprovalRequest, 0),
         )
@@ -440,6 +838,7 @@ async def _run_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
 
         async with engine.connect() as connection, connection.begin() as transaction:
             assert await verify_database(connection, ownership)
+            await _verify_authorization_catalog(connection)
             await _verify_constraints(connection)
             with pytest.raises(DemoIsolationError, match="Unexpected data"):
                 await seed._initialize_transaction(connection, ownership)
@@ -448,7 +847,8 @@ async def _run_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
             for model, count in fixture_counts:
                 assert await session.scalar(select(func.count()).select_from(model)) == count
         assert not await initialize_demo()
-        assert len(DemoBase.metadata.sorted_tables) == 4
+        assert len(DemoBase.metadata.sorted_tables) == 5
+        await _verify_authorization_storage(engine, ownership)
         await _verify_repository_commit(engine)
 
 

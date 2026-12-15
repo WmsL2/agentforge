@@ -18,6 +18,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from app.db.models import User, Workflow, WorkflowRun, Workspace
+from app.db.models.workflow.approval.model import ApprovalRequest
 from app.demo_business.domain import CURRENCY, OrderStatus, PaymentStatus, RefundRequestStatus
 
 DEMO_SCHEMA = "agentforge_demo"
@@ -138,6 +139,88 @@ class DemoRefundRequest(DemoBase):
     payload_digest: Mapped[str] = mapped_column(String(64))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(24))
+
+
+class DemoRefundAuthorization(DemoBase):
+    __tablename__ = "demo_refund_authorizations"
+    __table_args__ = (
+        UniqueConstraint("approval_id", name="uq_demo_authorization_approval"),
+        ForeignKeyConstraint(
+            [
+                "workspace_id",
+                "payment_id",
+                "refund_request_id",
+                "run_id",
+                "amount_minor",
+                "currency",
+            ],
+            [
+                f"{DEMO_SCHEMA}.demo_refund_requests.{column}"
+                for column in (
+                    "workspace_id",
+                    "payment_id",
+                    "id",
+                    "run_id",
+                    "amount_minor",
+                    "currency",
+                )
+            ],
+            name="fk_demo_authorization_request",
+        ),
+        CheckConstraint(
+            "decision IN ('pending', 'approved', 'rejected')",
+            name="ck_demo_authorization_decision",
+        ),
+        CheckConstraint(
+            "(decision <> 'pending' OR (decided_by IS NULL AND decided_at IS NULL)) AND "
+            "(decision NOT IN ('approved', 'rejected') OR "
+            "(decided_by IS NOT NULL AND decided_at IS NOT NULL))",
+            name="ck_demo_authorization_decision_fields",
+        ),
+        CheckConstraint(
+            f"amount_minor > 0 AND currency = '{CURRENCY}'", name="ck_demo_authorization_money"
+        ),
+        CheckConstraint("workflow_revision > 0", name="ck_demo_authorization_revision"),
+        CheckConstraint(
+            "payload_digest ~ '^[0-9a-f]{64}$'", name="ck_demo_authorization_payload_digest"
+        ),
+        CheckConstraint(
+            "definition_digest ~ '^[0-9a-f]{64}$'", name="ck_demo_authorization_definition_digest"
+        ),
+        CheckConstraint(
+            "decision = 'pending' OR decided_at >= bound_at",
+            name="ck_demo_authorization_decision_time",
+        ),
+        CheckConstraint(
+            "decision <> 'approved' OR decided_at < expires_at",
+            name="ck_demo_authorization_approval_expiry",
+        ),
+    )
+
+    refund_request_id: Mapped[UUID] = mapped_column(primary_key=True)
+    approval_id: Mapped[UUID] = mapped_column(
+        ForeignKey(ApprovalRequest.__table__.c.id, name="fk_demo_authorization_approval")
+    )
+    decision: Mapped[str] = mapped_column(String(16))
+    decided_by: Mapped[UUID | None] = mapped_column(
+        ForeignKey(User.__table__.c.id, name="fk_demo_authorization_decider")
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    bound_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    workspace_id: Mapped[UUID]
+    actor_user_id: Mapped[UUID]
+    run_id: Mapped[UUID]
+    workflow_id: Mapped[UUID]
+    workflow_revision: Mapped[int]
+    definition_digest: Mapped[str] = mapped_column(String(64))
+    customer_id: Mapped[UUID]
+    order_id: Mapped[UUID]
+    payment_id: Mapped[UUID]
+    amount_minor: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str] = mapped_column(String(3))
+    policy_version: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    payload_digest: Mapped[str] = mapped_column(String(64))
 
 
 class DemoRefundLedger(DemoBase):

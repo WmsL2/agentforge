@@ -34,6 +34,7 @@ from app.demo_business.models import (
     DemoBase,
     DemoOrder,
     DemoPayment,
+    DemoRefundAuthorization,
     DemoRefundLedger,
     DemoRefundRequest,
 )
@@ -120,6 +121,7 @@ def _fixture_rows() -> dict[Table, list[dict[str, object]]]:
         DemoOrder.__table__: [],
         DemoPayment.__table__: [],
         DemoRefundRequest.__table__: [],
+        DemoRefundAuthorization.__table__: [],
         DemoRefundLedger.__table__: [],
     }
     for number, minor, count in _SCENARIOS:
