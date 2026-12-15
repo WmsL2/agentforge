@@ -12,6 +12,7 @@ from pathlib import Path
 from threading import Thread
 from uuid import uuid4
 
+import httpx
 import pytest
 from fastapi import UploadFile
 from langchain_openai import ChatOpenAI
@@ -517,6 +518,7 @@ async def _exercise(settings, base_url, counts, tmp_path, monkeypatch):
             use_responses_api=False,
             timeout=5,
             max_retries=0,
+            http_async_client=httpx.AsyncClient(),
         )
 
     sandbox = WorkflowEngine(DeterministicNodeExecutor())
