@@ -174,7 +174,9 @@ async def _install_policy(sessions, storage, embeddings):
     async with sessions() as db:
         authorization = WorkspaceAuthorizationService(db)
         knowledge = await KnowledgeBaseService(db, authorization).create_knowledge_base(
-            DEMO_WORKSPACE_ID, APPROVER, KnowledgeBaseCreate(name="Synthetic Refund Policy v1")
+            DEMO_WORKSPACE_ID,
+            APPROVER,
+            KnowledgeBaseCreate(name=f"Synthetic Refund Policy v1 {uuid4()}"),
         )
         await db.commit()
         document = await KnowledgeDocumentService(
