@@ -114,8 +114,17 @@ class RecordingObserver:
             raise self.error
 
 
+def resolved_checkpoint(engine, original, resolved):
+    if not engine.validate_resume.called:
+        return original
+    resolved.node_outputs = dict(engine.validate_resume.call_args.args[2].node_outputs)
+    return resolved
+
+
 def service(*, observer=None):
     db, workflow_service, engine = AsyncMock(), AsyncMock(), MagicMock()
+    db.sync_session = MagicMock()
+    db.in_nested_transaction = MagicMock(return_value=False)
     engine.validate_resume = MagicMock()
     engine.resume = AsyncMock()
     return (
@@ -168,7 +177,7 @@ async def test_approve_claims_and_commits_resolution_before_fenced_background_ex
 
         approval_repo.update_approval_request_state = AsyncMock(side_effect=update_approval)
         checkpoint_repo.get_latest_workflow_checkpoint = AsyncMock(
-            side_effect=[checkpoint, resolved]
+            side_effect=lambda *_: resolved_checkpoint(engine, checkpoint, resolved)
         )
         persistence = MagicMock()
 
@@ -212,7 +221,7 @@ async def test_approve_claims_and_commits_resolution_before_fenced_background_ex
         "decided_at": decided_approval.decided_at.isoformat(),
         "decision_note": "ok",
     }
-    approval_repo.get_approval_request_by_id_for_update.assert_awaited_once()
+    assert approval_repo.get_approval_request_by_id_for_update.await_count == 2
     durability.assert_called_once_with(db, run, next_sequence=3)
     engine.resume.assert_not_awaited()
     claim_repo.claim_execution.assert_awaited_once_with(db, run.id, ANY)
@@ -224,7 +233,8 @@ async def test_approve_claims_and_commits_resolution_before_fenced_background_ex
         "decided_at": decided_approval.decided_at.isoformat(),
         "decision_note": "ok",
     }
-    workflow_service.get_authorized_workflow.assert_awaited_once_with(
+    assert workflow_service.get_authorized_workflow.await_count == 2
+    workflow_service.get_authorized_workflow.assert_awaited_with(
         workflow.id, decided_by, WorkspacePermission.APPROVAL_DECIDE
     )
 
@@ -265,7 +275,8 @@ async def test_reject_cancels_without_resume_or_checkpoint():
     assert payload["approval_id"] == str(approval.id)
     assert payload["node_id"] == "approval"
     assert payload["decision_note"] == "stop"
-    workflow_service.get_authorized_workflow.assert_awaited_once_with(
+    assert workflow_service.get_authorized_workflow.await_count == 2
+    workflow_service.get_authorized_workflow.assert_awaited_with(
         workflow.id, ANY, WorkspacePermission.APPROVAL_DECIDE
     )
 
@@ -354,7 +365,7 @@ async def test_approve_observer_failure_does_not_prevent_background_execution():
         approval_repo.get_approval_request_by_id_for_update = AsyncMock(return_value=approval)
         approval_repo.update_approval_request_state = AsyncMock(return_value=approval)
         checkpoint_repo.get_latest_workflow_checkpoint = AsyncMock(
-            side_effect=[checkpoint, resolved]
+            side_effect=lambda *_: resolved_checkpoint(engine, checkpoint, resolved)
         )
         persistence = MagicMock()
         persistence.persist_node_completion = AsyncMock(
@@ -574,7 +585,7 @@ async def test_approval_commit_precedes_fenced_background_execution():
 
         approval_repo.update_approval_request_state = AsyncMock(side_effect=update_approval)
         checkpoint_repo.get_latest_workflow_checkpoint = AsyncMock(
-            side_effect=[checkpoint, resolved]
+            side_effect=lambda *_: resolved_checkpoint(engine, checkpoint, resolved)
         )
         persistence = MagicMock()
         persistence.persist_node_completion = AsyncMock()
@@ -591,3 +602,126 @@ async def test_approval_commit_precedes_fenced_background_execution():
     engine.resume.assert_not_awaited()
     executor.execute_claimed.assert_awaited_once_with(ANY, lease)
     db.commit.assert_awaited_once()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "case", ["actor", "transaction", "service", "session", "nested", "duplicate", "success"]
+)
+async def test_transaction_neutral_rejection_context(case):
+    svc, db, workflow_service, _ = service()
+    workflow, run, approval, checkpoint = rows()
+    actor = uuid4()
+    workflow_service.get_authorized_workflow.return_value = workflow
+    with (
+        patch("app.services.workflow.application.approval.service.run_repo") as run_repo,
+        patch("app.services.workflow.application.approval.service.approval_repo") as approvals,
+        patch("app.services.workflow.application.approval.service.checkpoint_repo") as checkpoints,
+    ):
+        run_repo.get_workflow_run_by_id = AsyncMock(return_value=run)
+        run_repo.update_workflow_run_state = AsyncMock()
+        approvals.get_approval_request_by_id_for_update = AsyncMock(return_value=approval)
+        approvals.update_approval_request_state = AsyncMock(return_value=approval)
+        checkpoints.get_latest_workflow_checkpoint = AsyncMock(return_value=checkpoint)
+        pending = await svc.prepare_decision(workflow.id, run.id, approval.id, actor)
+        approvals.update_approval_request_state.assert_not_awaited()
+        target = svc
+        if case == "actor":
+            actor = uuid4()
+        elif case == "transaction":
+            db.sync_session.get_transaction.return_value = MagicMock()
+        elif case == "service":
+            target = WorkflowApprovalService(db, workflow_service, MagicMock())
+        elif case == "session":
+            svc.db = AsyncMock()
+        elif case == "nested":
+            db.in_nested_transaction.return_value = True
+
+        at = datetime.now(UTC)
+        if case in {"success", "duplicate"}:
+            await target.stage_rejection(pending, actor_user_id=actor, at=at)
+            assert pending.run.finished_at == pending.approval.decided_at == at
+        if case != "success":
+            with pytest.raises(WorkflowApprovalConflictError):
+                await target.stage_rejection(pending, actor_user_id=actor)
+        assert approvals.update_approval_request_state.await_count == int(
+            case in {"success", "duplicate"}
+        )
+        db.commit.assert_not_awaited()
+        db.rollback.assert_not_awaited()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("path", ["stage", "async", "invalid_sequence"])
+async def test_generic_async_approval_and_neutral_stage_commit_boundary(path, monkeypatch):
+    from app.services.workflow.application.approval import service as approval_module
+
+    svc, db, workflow_service, engine = service()
+    workflow, run, approval, checkpoint = rows()
+    workflow_service.get_authorized_workflow.return_value = workflow
+    monkeypatch.setattr(
+        approval_module.run_repo, "get_workflow_run_by_id", AsyncMock(return_value=run)
+    )
+    monkeypatch.setattr(
+        approval_module.approval_repo,
+        "get_approval_request_by_id_for_update",
+        AsyncMock(return_value=approval),
+    )
+    monkeypatch.setattr(
+        approval_module.approval_repo,
+        "update_approval_request_state",
+        AsyncMock(return_value=approval),
+    )
+    latest = checkpoint
+
+    async def persist(current, **arguments):
+        nonlocal latest
+        assert arguments["commit"] is False
+        assert current.status is WorkflowRunStatus.PAUSED
+        db.commit.assert_not_awaited()
+        latest = SimpleNamespace(
+            **vars(checkpoint)
+            | {
+                "sequence": 4 if path == "invalid_sequence" else 3,
+                "completed_node_ids": arguments["completed_node_ids"],
+                "node_outputs": current.node_outputs,
+                "pending_node_id": None,
+                "interrupt": None,
+            }
+        )
+
+    monkeypatch.setattr(
+        approval_module,
+        "DurableWorkflowExecutionPersistence",
+        MagicMock(return_value=SimpleNamespace(persist_node_completion=persist)),
+    )
+    monkeypatch.setattr(
+        approval_module.checkpoint_repo,
+        "get_latest_workflow_checkpoint",
+        AsyncMock(side_effect=lambda *_: latest),
+    )
+    claim = AsyncMock()
+    monkeypatch.setattr(approval_module.claim_repo, "claim_execution", claim)
+
+    async def dispatch(job):
+        db.commit.assert_awaited_once()
+        assert job.run_id == run.id and latest.node_outputs["approval"]["approval_id"] == str(
+            approval.id
+        )
+
+    dispatcher = SimpleNamespace(dispatch=AsyncMock(side_effect=dispatch))
+    actor = uuid4()
+    if path == "stage":
+        pending = await svc.prepare_decision(workflow.id, run.id, approval.id, actor)
+        await svc.stage_approval(pending, actor_user_id=actor)
+        db.commit.assert_not_awaited()
+        dispatcher.dispatch.assert_not_awaited()
+    elif path == "invalid_sequence":
+        with pytest.raises(WorkflowApprovalConflictError, match="completion checkpoint"):
+            await svc.approve_async(workflow.id, run.id, approval.id, actor, dispatcher)
+        db.commit.assert_not_awaited()
+        dispatcher.dispatch.assert_not_awaited()
+    else:
+        await svc.approve_async(workflow.id, run.id, approval.id, actor, dispatcher)
+        dispatcher.dispatch.assert_awaited_once()
+    claim.assert_not_awaited()

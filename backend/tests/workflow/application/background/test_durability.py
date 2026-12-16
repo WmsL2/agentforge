@@ -195,8 +195,15 @@ async def test_approval_commits_run_checkpoint_and_request_together(setup):
 
 @pytest.mark.anyio
 async def test_failure_persists_structured_state_without_success_checkpoint(setup):
+    checkpoint_transaction_factory = MagicMock()
+    setup.persistence = FencedDurableWorkflowExecutionPersistence(
+        setup.factory,
+        setup.lease,
+        checkpoint_transaction_factory=checkpoint_transaction_factory,
+    )
     setup.run.fail(WorkflowRunError("node_execution_failed", "boom", "b"))
     await setup.persistence.persist_failure(setup.run)
+    checkpoint_transaction_factory.assert_not_called()
     setup.mocks["update_workflow_run_state"].assert_awaited_once()
     setup.mocks["create_workflow_checkpoint"].assert_not_awaited()
     setup.mocks["create_approval_request"].assert_not_awaited()
@@ -219,3 +226,88 @@ async def test_wrong_run_is_rejected_before_session_creation(setup):
     with pytest.raises(BackgroundRunStateError):
         await complete(setup)
     setup.factory.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["success", "hook_error", "lost", "exit_error", "other"])
+async def test_checkpoint_transactions_keep_approval_extension_separate(setup, mode):
+    from contextlib import asynccontextmanager
+
+    approval_model = object()
+    calls = []
+    original_fence = setup.mocks["lock_and_validate_execution_lease"]
+
+    async def create(db, *, approval):
+        assert db is setup.db and approval.run_id == setup.run.id
+        calls.append("actual approval")
+        return approval_model
+
+    async def hook(db, row, checkpoint, previous, approval):
+        assert db is setup.db and row.id == setup.run.id and approval is approval_model
+        assert previous is None and checkpoint.pending_node_id == "approval"
+        assert calls == ["transaction", "actual approval"]
+        calls.append("hook")
+        if mode == "hook_error":
+            raise RuntimeError("hook failure")
+
+    async def fence(db, lease):
+        await original_fence(db, lease)
+        return mode != "lost" or "hook" not in calls
+
+    @asynccontextmanager
+    async def transaction():
+        calls.append("transaction")
+        try:
+            yield setup.db
+            if mode == "exit_error":
+                raise RuntimeError("commit failure")
+        except BaseException:
+            calls.append("rollback")
+            raise
+        else:
+            calls.append("committed")
+
+    @asynccontextmanager
+    async def checkpoint_transaction():
+        calls.append("checkpoint transaction")
+        async with setup.factory() as db, db.begin():
+            yield db
+
+    setup.mocks["create_approval_request"].side_effect = create
+    durability.claim_repo.lock_and_validate_execution_lease = AsyncMock(side_effect=fence)
+    persistence = FencedDurableWorkflowExecutionPersistence(
+        setup.factory,
+        setup.lease,
+        approval_extension=durability.ApprovalInterruptionExtension(transaction, hook),
+        checkpoint_transaction_factory=checkpoint_transaction,
+    )
+    setup.run.pause()
+
+    async def persist():
+        await persistence.persist_interruption(
+            setup.run,
+            completed_node_ids=("start",),
+            pending_node_id="approval",
+            interrupt={
+                "type": "external_wait" if mode == "other" else "approval_required",
+                "payload": {"node_id": "approval", "prompt": "Continue?"},
+            },
+        )
+
+    if mode in {"hook_error", "lost", "exit_error"}:
+        with pytest.raises(WorkflowExecutionLeaseLostError if mode == "lost" else RuntimeError):
+            await persist()
+        assert persistence.persisted_status is None and persistence._next_sequence == 1
+        assert calls[-1] == "rollback"
+    else:
+        await persist()
+        assert (
+            persistence.persisted_status is WorkflowRunStatus.PAUSED
+            and persistence._next_sequence == 2
+        )
+        if mode == "other":
+            assert calls == ["checkpoint transaction"] and setup.events[-1] == "commit"
+        else:
+            assert calls == ["transaction", "actual approval", "hook", "committed"]
+            setup.db.flush.assert_awaited_once()
+            assert original_fence.await_count == 2

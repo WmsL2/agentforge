@@ -1,6 +1,6 @@
 """Background workflow coordination without a queue or HTTP composition entry point."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -18,7 +18,9 @@ from app.services.workflow.application.background.domain import (
     WorkflowExecutionLeaseLostError,
 )
 from app.services.workflow.application.background.durability import (
+    ApprovalInterruptionExtension,
     FencedDurableWorkflowExecutionPersistence,
+    PersistenceTransactionFactory,
 )
 from app.services.workflow.definition.model.domain import WorkflowDefinition
 from app.services.workflow.definition.serialization.serializer import deserialize_workflow_graph
@@ -45,10 +47,14 @@ class BackgroundRunExecutor:
         engine: WorkflowEngine,
         *,
         lease_duration: timedelta,
+        approval_extension: ApprovalInterruptionExtension | None = None,
+        checkpoint_transaction_factory: PersistenceTransactionFactory | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._engine = engine
         self._lease_duration = lease_duration
+        self._approval_extension = approval_extension
+        self._checkpoint_transaction_factory = checkpoint_transaction_factory
 
     async def execute(self, job: WorkflowExecutionJob) -> BackgroundRunExecutionResult:
         async with self._session_factory() as db:
@@ -72,6 +78,8 @@ class BackgroundRunExecutor:
                 self._session_factory,
                 lease,
                 next_sequence=1 if checkpoint is None else checkpoint.sequence + 1,
+                approval_extension=self._approval_extension,
+                checkpoint_transaction_factory=self._checkpoint_transaction_factory,
             )
             if run.status is WorkflowRunStatus.PENDING:
                 if checkpoint is not None:
@@ -127,7 +135,11 @@ class BackgroundRunExecutor:
                     "Claim changed before loading execution state."
                 )
             now = await db.scalar(select(func.clock_timestamp()))
-            if row.execution_lease_expires_at is None or row.execution_lease_expires_at <= now:
+            if (
+                not isinstance(now, datetime)
+                or row.execution_lease_expires_at is None
+                or row.execution_lease_expires_at <= now
+            ):
                 raise WorkflowExecutionLeaseLostError(
                     "Lease expired before execution state was loaded."
                 )
