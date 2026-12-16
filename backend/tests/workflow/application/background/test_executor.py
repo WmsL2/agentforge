@@ -390,3 +390,26 @@ async def test_cancellation_after_checkpoint_keeps_committed_boundary(setup):
     assert setup.persistence.persisted_status is WorkflowRunStatus.RUNNING
     setup.persistence.persist_failure.assert_not_awaited()
     setup.claim_service.release.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_approval_extension_is_forwarded_and_failure_preserves_lease(setup):
+    extension = object()
+    checkpoint_transaction_factory = MagicMock()
+    subject = BackgroundRunExecutor(
+        setup.factory,
+        setup.engine,
+        lease_duration=timedelta(minutes=5),
+        approval_extension=extension,
+        checkpoint_transaction_factory=checkpoint_transaction_factory,
+    )
+    subject._load = setup.loader
+    setup.engine.execute.side_effect = RuntimeError("approval transaction failed")
+    with pytest.raises(RuntimeError, match="approval transaction failed"):
+        await subject.execute_claimed(setup.job, setup.lease)
+    assert setup.persistence_class.call_args.kwargs["approval_extension"] is extension
+    assert (
+        setup.persistence_class.call_args.kwargs["checkpoint_transaction_factory"]
+        is checkpoint_transaction_factory
+    )
+    setup.claim_service.release.assert_not_awaited()

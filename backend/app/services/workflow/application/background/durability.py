@@ -1,11 +1,16 @@
 """Short, fenced background persistence transactions."""
 
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.db.models.workflow.approval.model import ApprovalRequest as DBApprovalRequest
+from app.db.models.workflow.checkpoint.model import WorkflowCheckpoint as DBWorkflowCheckpoint
+from app.db.models.workflow.run.model import WorkflowRun as DBWorkflowRun
 from app.repositories.workflow.approval import repository as approval_repo
 from app.repositories.workflow.checkpoint import repository as checkpoint_repo
 from app.repositories.workflow.run import claim as claim_repo
@@ -20,6 +25,23 @@ from app.services.workflow.application.run.durability import _approval_from_inte
 from app.services.workflow.execution.checkpoint import WorkflowCheckpoint
 from app.services.workflow.execution.run.domain import WorkflowRun, WorkflowRunStatus
 
+PersistenceTransactionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalInterruptionExtension:
+    transaction_factory: PersistenceTransactionFactory
+    after_approval_created: Callable[
+        [
+            AsyncSession,
+            DBWorkflowRun,
+            WorkflowCheckpoint,
+            DBWorkflowCheckpoint | None,
+            DBApprovalRequest,
+        ],
+        Awaitable[None],
+    ]
+
 
 class FencedDurableWorkflowExecutionPersistence:
     """Fence and atomically persist each node, never holding a session across nodes."""
@@ -30,6 +52,8 @@ class FencedDurableWorkflowExecutionPersistence:
         lease: WorkflowExecutionLease,
         *,
         next_sequence: int = 1,
+        approval_extension: ApprovalInterruptionExtension | None = None,
+        checkpoint_transaction_factory: PersistenceTransactionFactory | None = None,
     ) -> None:
         if next_sequence < 1:
             raise ValueError("next_sequence must be at least 1.")
@@ -37,6 +61,8 @@ class FencedDurableWorkflowExecutionPersistence:
         self._lease = lease
         self._next_sequence = next_sequence
         self._persisted_status: WorkflowRunStatus | None = None
+        self._approval_extension = approval_extension
+        self._checkpoint_transaction_factory = checkpoint_transaction_factory
 
     @property
     def persisted_status(self) -> WorkflowRunStatus | None:
@@ -92,10 +118,26 @@ class FencedDurableWorkflowExecutionPersistence:
             interrupt=interrupt,
         )
 
+    @asynccontextmanager
+    async def _transaction(self) -> AsyncIterator[AsyncSession]:
+        async with self._session_factory() as db, db.begin():
+            yield db
+
     async def _persist(self, run: WorkflowRun, *, checkpoint: WorkflowCheckpoint | None) -> None:
         if run.id != self._lease.run_id:
             raise BackgroundRunStateError("Run does not match the execution lease.")
-        async with self._session_factory() as db, db.begin():
+        extension = (
+            self._approval_extension
+            if checkpoint is not None
+            and (checkpoint.interrupt or {}).get("type") == "approval_required"
+            else None
+        )
+        transaction = self._transaction
+        if extension is not None:
+            transaction = extension.transaction_factory
+        elif checkpoint is not None and self._checkpoint_transaction_factory is not None:
+            transaction = self._checkpoint_transaction_factory
+        async with transaction() as db:
             if not await claim_repo.lock_and_validate_execution_lease(db, self._lease):
                 raise WorkflowExecutionLeaseLostError("Execution lease is no longer valid.")
             latest = await checkpoint_repo.get_latest_workflow_checkpoint(db, run.id)
@@ -117,14 +159,32 @@ class FencedDurableWorkflowExecutionPersistence:
             await run_repo.update_workflow_run_state(db, db_run=db_run, run=run)
             if checkpoint is not None:
                 await checkpoint_repo.create_workflow_checkpoint(db, checkpoint=checkpoint)
-                if checkpoint.interrupt is not None:
+                if (
+                    checkpoint.interrupt is not None
+                    and checkpoint.interrupt.get("type") == "approval_required"
+                ):
+                    if checkpoint.pending_node_id is None:
+                        raise BackgroundRunStateError(
+                            "Approval interruption requires a pending node."
+                        )
                     approval = _approval_from_interrupt(
                         run,
                         pending_node_id=checkpoint.pending_node_id,
                         interrupt=checkpoint.interrupt,
                     )
                     if approval is not None:
-                        await approval_repo.create_approval_request(db, approval=approval)
+                        created = await approval_repo.create_approval_request(db, approval=approval)
+                        if extension is not None:
+                            await extension.after_approval_created(
+                                db, db_run, checkpoint, latest, created
+                            )
+                            await db.flush()
+                            if not await claim_repo.lock_and_validate_execution_lease(
+                                db, self._lease
+                            ):
+                                raise WorkflowExecutionLeaseLostError(
+                                    "Execution lease is no longer valid."
+                                )
         # Both the transaction and session must exit successfully before advancing.
         if checkpoint is not None:
             self._next_sequence += 1

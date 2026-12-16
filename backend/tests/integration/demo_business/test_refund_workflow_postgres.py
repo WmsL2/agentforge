@@ -1,10 +1,11 @@
-"""Opt-in Atomic 4 acceptance against the completed Atomic 3 CI database."""
+"""Opt-in Atomic 4 and Atomic 5 Slice 2 acceptance in a disposable CI database."""
 
 import asyncio
 import json
 import os
 from collections import Counter
 from contextlib import asynccontextmanager, contextmanager
+from dataclasses import asdict, replace
 from datetime import timedelta
 from http.server import HTTPServer
 from io import BytesIO
@@ -16,28 +17,40 @@ import httpx
 import pytest
 from fastapi import UploadFile
 from langchain_openai import ChatOpenAI
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from starlette.datastructures import Headers
 
-from app.db.models import WorkflowRun
+from app.core.exceptions import AuthorizationError, ExternalServiceError, NotFoundError
+from app.db.models import WorkflowRun, WorkspaceMembership
 from app.db.models.workflow.approval.model import ApprovalRequest
 from app.db.models.workflow.observability.run_step import WorkflowRunStep
 from app.db.models.workflow.observability.trace_event import WorkflowTraceEvent
 from app.demo_business import refund_preparation, workflow_composition
+from app.demo_business.approval_binding import RefundApprovalError
 from app.demo_business.domain import DEMO_WORKSPACE_ID, demo_fixture_id
 from app.demo_business.environment import _demo_engine, open_demo_session
-from app.demo_business.models import DemoPayment, DemoRefundLedger, DemoRefundRequest
+from app.demo_business.models import (
+    DemoPayment,
+    DemoRefundAuthorization,
+    DemoRefundLedger,
+    DemoRefundRequest,
+)
 from app.demo_business.query_service import BusinessErrorCode
+from app.demo_business.refund_approval_service import DemoRefundApprovalService
 from app.demo_business.refund_authorization import RefundPayload, definition_snapshot_digest
+from app.demo_business.refund_authorization_repository import RefundAuthorizationRepository
 from app.demo_business.refund_policy import REQUEST_TTL
 from app.demo_business.workflow_composition import (
     NODE_FAILURE,
     POLICY_FILENAME,
+    DemoWorkflowDispatcher,
     execute_demo_job,
     refund_workflow_definition,
 )
+from app.repositories.workflow.checkpoint import repository as checkpoint_repo
 from app.repositories.workflow.checkpoint.repository import get_latest_workflow_checkpoint
+from app.repositories.workflow.run import repository as run_repo
 from app.schemas.knowledge import KnowledgeBaseCreate
 from app.schemas.workflow.definition import WorkflowCreate
 from app.services.knowledge.chunking import ChunkingConfig
@@ -48,7 +61,11 @@ from app.services.knowledge.embedding import OpenAIEmbeddingProvider
 from app.services.knowledge.indexing_service import KnowledgeIndexExecutor, KnowledgeIndexingService
 from app.services.knowledge.retrieval_service import KnowledgeRetrievalService
 from app.services.knowledge.service import KnowledgeBaseService
-from app.services.workflow.application.approval.service import WorkflowApprovalService
+from app.services.workflow.application.approval.service import (
+    WorkflowApprovalConflictError,
+    WorkflowApprovalService,
+)
+from app.services.workflow.application.background.claim_service import WorkflowExecutionClaimService
 from app.services.workflow.application.background.durability import (
     FencedDurableWorkflowExecutionPersistence,
 )
@@ -157,7 +174,9 @@ async def _install_policy(sessions, storage, embeddings):
     async with sessions() as db:
         authorization = WorkspaceAuthorizationService(db)
         knowledge = await KnowledgeBaseService(db, authorization).create_knowledge_base(
-            DEMO_WORKSPACE_ID, APPROVER, KnowledgeBaseCreate(name="Synthetic Refund Policy v1")
+            DEMO_WORKSPACE_ID,
+            APPROVER,
+            KnowledgeBaseCreate(name=f"Synthetic Refund Policy v1 {uuid4()}"),
         )
         await db.commit()
         document = await KnowledgeDocumentService(
@@ -486,8 +505,9 @@ async def _recover_preparation(settings, job, execute, counts, ledger_ids, monke
     return outcome, fingerprint
 
 
-async def _exercise(settings, base_url, counts, tmp_path, monkeypatch):
-    ledger_ids = await _checkpoint(settings)
+async def _exercise(settings, base_url, counts, tmp_path, monkeypatch, *, binding_suite=False):
+    if not binding_suite:
+        ledger_ids = await _checkpoint(settings)
 
     def embeddings():
         return OpenAIEmbeddingProvider(
@@ -550,6 +570,12 @@ async def _exercise(settings, base_url, counts, tmp_path, monkeypatch):
                 retrieval_factory=retrieval,
                 model_factory=model,
             )
+
+        if binding_suite:
+            await _exercise_business_decision(
+                settings, sessions, workflow, base_id, retrieval, model, sandbox, monkeypatch
+            )
+            return
 
         for reference, prepared in (("DEMO-003", True), ("DEMO-004", False), ("DEMO-005", False)):
             dispatcher = _Dispatcher()
@@ -684,6 +710,434 @@ def test_dedicated_refund_workflow_postgres(tmp_path, monkeypatch):
     async def run(base_url, counts):
         async with asyncio.timeout(150):
             await _exercise(dict(os.environ), base_url, counts, tmp_path, monkeypatch)
+
+    with _provider() as (base_url, counts):
+        asyncio.run(run(base_url, counts))
+
+
+async def _exercise_business_decision(
+    settings, sessions, workflow, base_id, retrieval, model, sandbox, monkeypatch
+):
+    graph = refund_workflow_definition(workflow.id, base_id, revision=workflow.revision)
+    binding = refund_preparation.DemoRunBinding(
+        ACTOR,
+        workflow.id,
+        workflow.revision,
+        definition_snapshot_digest(serialize_workflow_graph(graph)),
+    )
+    dispatcher = DemoWorkflowDispatcher(
+        settings, workflow.id, base_id, ACTOR, workflow.revision, retrieval, model
+    )
+    service = DemoRefundApprovalService(settings, binding, dispatcher)
+    async with open_demo_session(settings) as db:
+        prior_requests = {row.id: row.status for row in await db.scalars(select(DemoRefundRequest))}
+        ledger_ids = set(await db.scalars(select(DemoRefundLedger.id)))
+        payments = {row.id: row.status for row in await db.scalars(select(DemoPayment))}
+        assert len(prior_requests) == 5 and len(ledger_ids) == 2
+
+    async def execute(initial):
+        return await execute_demo_job(
+            settings,
+            initial,
+            workflow_id=workflow.id,
+            knowledge_base_id=base_id,
+            actor_id=ACTOR,
+            revision=workflow.revision,
+            retrieval_factory=retrieval,
+            model_factory=model,
+            business_approval=True,
+        )
+
+    async def submit():
+        initial = _Dispatcher()
+        async with sessions() as db:
+            await WorkflowAsyncRunService(
+                db, WorkflowService(db, WorkspaceAuthorizationService(db)), initial
+            ).submit_workflow(
+                workflow.id,
+                ACTOR,
+                {"order_id": "DEMO-003", "policy_query": "What is the synthetic refund policy?"},
+            )
+        (job,) = initial.jobs
+        return job
+
+    async def pending_run():
+        job = await submit()
+        assert (await execute(job)).status.value == "paused"
+        async with sessions() as db:
+            approval = await db.scalar(
+                select(ApprovalRequest).where(ApprovalRequest.run_id == job.run_id)
+            )
+        assert approval is not None
+        review = await service.get_pending_review(
+            run_id=job.run_id, approval_id=approval.id, approver_user_id=APPROVER
+        )
+        assert review is not None and review.payload_digest == review.payload.digest()
+        return {
+            "run_id": job.run_id,
+            "approval_id": approval.id,
+            "refund_request_id": review.refund_request_id,
+            "expected_payload_digest": review.payload_digest,
+            "approver_user_id": APPROVER,
+        }, review
+
+    async def inspect(arguments):
+        async with open_demo_session(settings) as db:
+            run = await db.get(WorkflowRun, arguments["run_id"])
+            request = await db.get(DemoRefundRequest, arguments["refund_request_id"])
+            binding_row = await db.get(DemoRefundAuthorization, arguments["refund_request_id"])
+            approval = await db.get(ApprovalRequest, arguments["approval_id"])
+            latest = await get_latest_workflow_checkpoint(db, run.id)
+            assert {row.id: row.status for row in await db.scalars(select(DemoPayment))} == payments
+            assert set(await db.scalars(select(DemoRefundLedger.id))) == ledger_ids
+            assert (
+                request.payload_digest
+                == binding_row.payload_digest
+                == arguments["expected_payload_digest"]
+            )
+            assert (
+                approval.decided_by == binding_row.decided_by or binding_row.decision == "pending"
+            )
+            assert (
+                approval.decided_at == binding_row.decided_at or binding_row.decision == "pending"
+            )
+            return (run.status, request.status, binding_row.decision, approval.status, latest)
+
+    async def assert_pending(arguments, sequence):
+        *states, latest = await inspect(arguments)
+        assert states == ["paused", "PENDING_APPROVAL", "pending", "pending"]
+        assert latest.sequence == sequence and latest.pending_node_id == "approval"
+        assert await dispatcher.execute_next() is None
+
+    async def assert_committed(arguments, review):
+        *states, latest = await inspect(arguments)
+        assert states == ["paused", "APPROVED", "approved", "approved"]
+        assert latest.pending_node_id is None and latest.interrupt is None
+        assert latest.node_outputs["approval"]["approval_id"] == str(arguments["approval_id"])
+        assert "approval" in latest.completed_node_ids and "refund" not in latest.completed_node_ids
+        async with open_demo_session(settings) as db:
+            evidence = await RefundAuthorizationRepository(db).load_approved_binding(
+                DEMO_WORKSPACE_ID,
+                run_id=arguments["run_id"],
+                refund_request_id=arguments["refund_request_id"],
+            )
+            assert evidence is not None and asdict(evidence.payload) == asdict(review.payload)
+
+    def injected_failure(*args, **kwargs):
+        raise RuntimeError("injected slice 2 failure")
+
+    failed = await submit()
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            RefundAuthorizationRepository, "create_pending_binding", AsyncFailure(injected_failure)
+        )
+        with pytest.raises(RuntimeError, match=NODE_FAILURE):
+            await execute(failed)
+    async with open_demo_session(settings) as db:
+        run = await db.get(WorkflowRun, failed.run_id)
+        request = await _only_request(db, run.id)
+        latest = await get_latest_workflow_checkpoint(db, run.id)
+        assert run.status == "running" and run.execution_claim_token is not None
+        assert latest.pending_node_id == "approval" and latest.interrupt is None
+        assert (
+            request.status == "PREPARED"
+            and await db.get(DemoRefundAuthorization, request.id) is None
+        )
+        assert (
+            await db.scalar(select(ApprovalRequest.id).where(ApprovalRequest.run_id == run.id))
+            is None
+        )
+
+    arguments, review = await pending_run()
+    *_, original = await inspect(arguments)
+    with pytest.raises(AuthorizationError):
+        await service.approve_refund(**(arguments | {"approver_user_id": ACTOR}))
+    await assert_pending(arguments, original.sequence)
+    for target, name in (
+        (RefundAuthorizationRepository, "record_decision"),
+        (checkpoint_repo, "create_workflow_checkpoint"),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(target, name, AsyncFailure(injected_failure))
+            with pytest.raises(RuntimeError, match="injected slice 2 failure"):
+                await service.approve_refund(**arguments)
+        await assert_pending(arguments, original.sequence)
+
+    from app.demo_business import refund_approval_service
+
+    with monkeypatch.context() as patch:
+
+        @asynccontextmanager
+        async def fail_before_commit(environ):
+            async with open_demo_session(environ) as db:
+                yield db
+                stored = await db.get(DemoRefundRequest, arguments["refund_request_id"])
+                assert stored.status == "APPROVED"
+                injected_failure()
+
+        patch.setattr(refund_approval_service, "open_demo_session", fail_before_commit)
+        with pytest.raises(RuntimeError, match="injected slice 2 failure"):
+            await service.approve_refund(**arguments)
+    await assert_pending(arguments, original.sequence)
+
+    entered, release = asyncio.Event(), asyncio.Event()
+    record = RefundAuthorizationRepository.record_decision
+    original_dispatch = dispatcher.dispatch
+
+    async def hold(repo, *args, **kwargs):
+        await record(repo, *args, **kwargs)
+        entered.set()
+        await release.wait()
+
+    async def competing(decide):
+        await entered.wait()
+        release.set()
+        return await decide(**arguments)
+
+    async def dispatch(job):
+        async with asyncio.timeout(5):
+            await assert_committed(arguments, review)
+        await original_dispatch(job)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RefundAuthorizationRepository, "record_decision", hold)
+        patch.setattr(dispatcher, "dispatch", dispatch)
+        first, duplicate, reject = await asyncio.gather(
+            service.approve_refund(**arguments),
+            competing(service.approve_refund),
+            competing(service.reject_refund),
+            return_exceptions=True,
+        )
+    assert first.dispatched
+    assert isinstance(duplicate, WorkflowApprovalConflictError)
+    assert isinstance(reject, WorkflowApprovalConflictError)
+    completed = await dispatcher.execute_next()
+    assert completed.run_id == arguments["run_id"] and completed.status.value == "completed"
+    states = await inspect(arguments)
+    assert states[0] == "completed" and states[-1].node_outputs["refund"]["status"] == "DENIED"
+    assert await dispatcher.execute_next() is None
+
+    arguments, review = await pending_run()
+    *_, original = await inspect(arguments)
+    async with open_demo_session(settings) as db:
+        member = await db.scalar(
+            select(WorkspaceMembership).where(
+                WorkspaceMembership.workspace_id == DEMO_WORKSPACE_ID,
+                WorkspaceMembership.user_id == APPROVER,
+            )
+        )
+        assert member is not None and member.role == "admin"
+    role_written, release_role = asyncio.Event(), asyncio.Event()
+
+    async def revoke():
+        async with open_demo_session(settings) as db:
+            await db.execute(
+                update(WorkspaceMembership)
+                .where(
+                    WorkspaceMembership.workspace_id == DEMO_WORKSPACE_ID,
+                    WorkspaceMembership.user_id == APPROVER,
+                )
+                .values(role="member")
+            )
+            role_written.set()
+            await release_role.wait()
+
+    async def decide_revoked():
+        await role_written.wait()
+        release_role.set()
+        with pytest.raises(AuthorizationError):
+            await service.approve_refund(**arguments)
+
+    try:
+        await asyncio.gather(revoke(), decide_revoked())
+        await assert_pending(arguments, original.sequence)
+    finally:
+        if role_written.is_set():
+            async with open_demo_session(settings) as db:
+                await db.execute(
+                    update(WorkspaceMembership)
+                    .where(
+                        WorkspaceMembership.workspace_id == DEMO_WORKSPACE_ID,
+                        WorkspaceMembership.user_id == APPROVER,
+                        WorkspaceMembership.role == "member",
+                    )
+                    .values(role=member.role)
+                )
+    # Age both copies of the synthetic binding together using the real database clock.
+    async with open_demo_session(settings) as db:
+        now = await db.scalar(select(func.clock_timestamp()))
+        expired_payload = replace(review.payload, expires_at=now - timedelta(seconds=1))
+        request = await db.get(DemoRefundRequest, review.refund_request_id)
+        snapshot = await db.get(DemoRefundAuthorization, review.refund_request_id)
+        for row in (request, snapshot):
+            row.expires_at = expired_payload.expires_at
+            row.payload_digest = expired_payload.digest()
+        snapshot.bound_at = expired_payload.expires_at - timedelta(seconds=1)
+    arguments["expected_payload_digest"] = expired_payload.digest()
+    with pytest.raises(RefundApprovalError, match=r"^EXPIRED$"):
+        await service.approve_refund(**arguments)
+    await assert_pending(arguments, original.sequence)
+    rejected = await service.reject_refund(**arguments)
+    *states, latest = await inspect(arguments)
+    assert not rejected.dispatched and states == ["cancelled", "REJECTED", "rejected", "rejected"]
+    assert rejected.decided_at > expired_payload.expires_at
+    assert latest.id == original.id and await dispatcher.execute_next() is None
+
+    arguments, review = await pending_run()
+    with monkeypatch.context() as patch:
+        patch.setattr(dispatcher, "dispatch", AsyncFailure(injected_failure))
+        with pytest.raises(ExternalServiceError) as error:
+            await service.approve_refund(**arguments)
+        assert error.value.code == "WORKFLOW_DISPATCH_FAILED"
+    await assert_committed(arguments, review)
+    assert await dispatcher.execute_next() is None
+    await dispatcher.dispatch(workflow_composition.WorkflowExecutionJob(arguments["run_id"]))
+    recovered = await dispatcher.execute_next()
+    assert recovered.run_id == arguments["run_id"] and recovered.status.value == "completed"
+    assert (await inspect(arguments))[-1].node_outputs["refund"]["status"] == "DENIED"
+
+    async def retain_lease(_service, _lease):
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(WorkflowExecutionClaimService, "release", retain_lease)
+        arguments, review = await pending_run()
+    assert (await service.approve_refund(**arguments)).dispatched
+    unclaimed = await dispatcher.execute_next()
+    assert unclaimed.run_id == arguments["run_id"] and unclaimed.status.value == "not_claimed"
+    assert await dispatcher.execute_next() is None
+    await assert_committed(arguments, review)
+    async with open_demo_session(settings) as db:
+        run = await db.get(WorkflowRun, arguments["run_id"])
+        now = await db.scalar(select(func.clock_timestamp()))
+        assert run.execution_claim_token is not None and run.execution_lease_expires_at > now
+        generation = run.execution_claim_generation
+        run.execution_lease_expires_at = now - timedelta(seconds=1)
+    await dispatcher.dispatch(workflow_composition.WorkflowExecutionJob(arguments["run_id"]))
+    recovered = await dispatcher.execute_next()
+    assert recovered.run_id == arguments["run_id"] and recovered.status.value == "completed"
+    assert (await inspect(arguments))[-1].node_outputs["refund"]["status"] == "DENIED"
+    async with open_demo_session(settings) as db:
+        run = await db.get(WorkflowRun, arguments["run_id"])
+        assert run.execution_claim_generation > generation
+
+    arguments, review = await pending_run()
+    background_job = await submit()
+    run_flushed = asyncio.Event()
+    update_run = run_repo.update_workflow_run_state
+
+    async def wait_for_approval_lock(db, *, db_run, run):
+        updated = await update_run(db, db_run=db_run, run=run)
+        if run.id == background_job.run_id and not run_flushed.is_set():
+            run_flushed.set()
+            # Confirm the independent approval transaction is queued behind this checkpoint write.
+            waiting = text("""
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_locks
+                    WHERE relation = 'public.approval_requests'::regclass
+                      AND mode = 'ShareRowExclusiveLock' AND NOT granted
+                      AND pg_catalog.pg_backend_pid() = ANY(pg_catalog.pg_blocking_pids(pid))
+                )
+            """)
+            while not await db.scalar(waiting):
+                await asyncio.sleep(0.02)
+        return updated
+
+    async def approve_during_checkpoint():
+        await run_flushed.wait()
+        return await service.approve_refund(**arguments)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(run_repo, "update_workflow_run_state", wait_for_approval_lock)
+        async with asyncio.timeout(10):
+            async with asyncio.TaskGroup() as group:
+                background = group.create_task(execute(background_job))
+                approval = group.create_task(approve_during_checkpoint())
+    assert background.result().status.value == "paused" and background.result().lease_released
+    assert approval.result().dispatched
+    await assert_committed(arguments, review)
+    async with open_demo_session(settings) as db:
+        checkpoint = await get_latest_workflow_checkpoint(db, background_job.run_id)
+        assert checkpoint is not None and checkpoint.pending_node_id == "approval"
+        assert checkpoint.interrupt is not None
+        assert (await _only_request(db, background_job.run_id)).status == "PENDING_APPROVAL"
+    resumed = await dispatcher.execute_next()
+    assert resumed.run_id == arguments["run_id"] and resumed.status.value == "completed"
+    assert (await inspect(arguments))[-1].node_outputs["refund"]["status"] == "DENIED"
+
+    previous = arguments
+    arguments, _ = await pending_run()
+    with pytest.raises(NotFoundError):
+        await service.approve_refund(**(arguments | {"approval_id": previous["approval_id"]}))
+    generic_jobs = _Dispatcher()
+    locked, resume_generic = asyncio.Event(), asyncio.Event()
+    stage = WorkflowApprovalService.stage_approval
+
+    async def hold_generic(svc, *args, **kwargs):
+        locked.set()
+        await resume_generic.wait()
+        return await stage(svc, *args, **kwargs)
+
+    async def decide_generic():
+        async with sessions() as db:
+            await WorkflowApprovalService(
+                db, WorkflowService(db, WorkspaceAuthorizationService(db)), sandbox
+            ).approve_async(
+                workflow.id, arguments["run_id"], arguments["approval_id"], APPROVER, generic_jobs
+            )
+
+    async def decide_while_generic_holds_run():
+        await locked.wait()
+        try:
+            with pytest.raises(
+                WorkflowApprovalConflictError, match="locked by another transaction"
+            ):
+                async with asyncio.timeout(5):
+                    await service.approve_refund(**arguments)
+        finally:
+            resume_generic.set()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(WorkflowApprovalService, "stage_approval", hold_generic)
+        async with asyncio.TaskGroup() as group:
+            group.create_task(decide_generic())
+            group.create_task(decide_while_generic_holds_run())
+    with pytest.raises(WorkflowApprovalConflictError):
+        await service.approve_refund(**arguments)
+    *states, _ = await inspect(arguments)
+    assert states == ["paused", "PENDING_APPROVAL", "pending", "approved"]
+    (job,) = generic_jobs.jobs
+    assert (await execute(job)).status.value == "completed"
+
+    async with open_demo_session(settings) as db:
+        assert {
+            row.id: row.status
+            for row in await db.scalars(
+                select(DemoRefundRequest).where(DemoRefundRequest.id.in_(prior_requests))
+            )
+        } == prior_requests
+
+
+class AsyncFailure:
+    def __init__(self, raise_error):
+        self.raise_error = raise_error
+
+    async def __call__(self, *args, **kwargs):
+        self.raise_error(*args, **kwargs)
+
+
+def test_dedicated_refund_approval_binding_postgres(tmp_path, monkeypatch):
+    opt_in = os.getenv(OPT_IN)
+    if opt_in is None or opt_in == "0":
+        pytest.skip(f"Set {OPT_IN}=1 to run the disposable workflow acceptance")
+    if opt_in != "1":
+        pytest.fail(f"Invalid {OPT_IN} value")
+
+    async def run(base_url, counts):
+        async with asyncio.timeout(150):
+            await _exercise(
+                dict(os.environ), base_url, counts, tmp_path, monkeypatch, binding_suite=True
+            )
 
     with _provider() as (base_url, counts):
         asyncio.run(run(base_url, counts))

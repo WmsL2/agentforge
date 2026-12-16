@@ -1,15 +1,26 @@
 """Explicit, isolated composition for the fixed customer support workflow."""
 
 import json
-from collections.abc import Callable, Mapping
+from collections import deque
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
+from types import MappingProxyType
+from typing import final
 from uuid import UUID
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.demo_business.approval_binding import build_refund_approval_extension
 from app.demo_business.domain import DEMO_WORKSPACE_ID
-from app.demo_business.environment import _demo_engine, open_demo_session
+from app.demo_business.environment import (
+    DemoIsolationError,
+    _demo_engine,
+    open_demo_session,
+    verify_configuration,
+)
 from app.demo_business.mcp_composition import (
     ScopedDemoTools,
     open_scoped_business_tools,
@@ -346,6 +357,7 @@ async def execute_demo_job(
     revision: int,
     retrieval_factory: Callable[[async_sessionmaker[AsyncSession]], KnowledgeRetrievalService],
     model_factory: ModelFactory,
+    business_approval: bool = False,
 ) -> BackgroundRunExecutionResult:
     """Claim only the prebound demo run and use the normal durable worker path."""
     settings = dict(environ)
@@ -372,14 +384,92 @@ async def execute_demo_job(
             await require_bound_run(session, job.run_id, binding)
         async with _demo_engine(settings) as (engine, _):
             sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+            @asynccontextmanager
+            async def checkpoint_transaction() -> AsyncIterator[AsyncSession]:
+                async with sessions() as db, db.begin():
+                    # Match the verified Demo table order before locking or writing the Run.
+                    # Legacy approval interruptions also write approval_requests.
+                    await db.execute(
+                        text(
+                            "LOCK TABLE public.approval_requests, public.workflow_checkpoints "
+                            "IN ROW EXCLUSIVE MODE"
+                        )
+                    )
+                    yield db
+
             retrieval: KnowledgeRetrievalService = retrieval_factory(sessions)
             observer = _DemoObserver(sessions)
             workflow = build_demo_engine(
                 settings, binding, lease, retrieval, model_factory, observer
             )
             result = await BackgroundRunExecutor(
-                sessions, workflow, lease_duration=LEASE_DURATION
+                sessions,
+                workflow,
+                lease_duration=LEASE_DURATION,
+                checkpoint_transaction_factory=checkpoint_transaction,
+                approval_extension=(
+                    build_refund_approval_extension(settings, binding, lease)
+                    if business_approval
+                    else None
+                ),
             ).execute_claimed(job, lease)
             return replace(result, release_error=NODE_FAILURE) if result.release_error else result
     except Exception:
         raise RuntimeError(NODE_FAILURE) from None
+
+
+@final
+class DemoWorkflowDispatcher:
+    """Queue jobs for the explicitly bound demo runtime in this process."""
+
+    def __init__(
+        self,
+        environ: Mapping[str, str],
+        workflow_id: UUID,
+        knowledge_base_id: UUID,
+        actor_id: UUID,
+        revision: int,
+        retrieval_factory: Callable[[async_sessionmaker[AsyncSession]], KnowledgeRetrievalService],
+        model_factory: ModelFactory,
+    ) -> None:
+        self._environ = MappingProxyType(dict(environ))
+        self._installation = verify_configuration(self._environ)
+        definition = refund_workflow_definition(workflow_id, knowledge_base_id, revision=revision)
+        self._binding = DemoRunBinding(
+            actor_id,
+            workflow_id,
+            revision,
+            definition_snapshot_digest(serialize_workflow_graph(definition)),
+        )
+        self._knowledge_base_id = knowledge_base_id
+        self._retrieval_factory = retrieval_factory
+        self._model_factory = model_factory
+        self._jobs: deque[WorkflowExecutionJob] = deque()
+
+    def require_target(self, environ: Mapping[str, str], binding: DemoRunBinding) -> None:
+        configuration = dict(environ)
+        if (
+            verify_configuration(configuration) != self._installation
+            or configuration != self._environ
+            or binding != self._binding
+        ):
+            raise DemoIsolationError("Demo dispatcher target does not match the approval service")
+
+    async def dispatch(self, job: WorkflowExecutionJob) -> None:
+        self._jobs.append(job)
+
+    async def execute_next(self) -> BackgroundRunExecutionResult | None:
+        if not self._jobs:
+            return None
+        return await execute_demo_job(
+            self._environ,
+            self._jobs.popleft(),
+            workflow_id=self._binding.workflow_id,
+            knowledge_base_id=self._knowledge_base_id,
+            actor_id=self._binding.actor_id,
+            revision=self._binding.revision,
+            retrieval_factory=self._retrieval_factory,
+            model_factory=self._model_factory,
+            business_approval=True,
+        )
